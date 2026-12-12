@@ -76,6 +76,11 @@ notified unless they hold a `competitive_intel` subscription (DESIGN.md §5, har
   any LLM call, rate-limit wait or webhook HTTP; write afterwards in a new short transaction.
   The test suite's `mock_llm` fixture fails a test that calls the LLM with a session open.
 - **Idempotency**: workers may re-run tasks; handlers must be safe to retry (unique constraints on `(post_id, agent_id)` for notifications, delivery ids for webhooks).
+- **Outcomes**: any code that changes what happened to a notification sets `notifications.outcome`
+  via `app/feedback/events.outcome_values()` inside its existing statement; the trigger updates
+  `learning_stats`. Never write `learning_stats` directly (the rebuild must stay equal to it).
+  An `INSERT … FROM SELECT` into `notifications` must list `categories` / `awareness` explicitly:
+  column defaults are lost when it becomes a CTE.
 - **Config** only via `app/config.py` (`Settings`, env vars prefixed as in `.env.example`). No `os.environ` reads elsewhere.
 - **Time**: UTC everywhere (`datetime.now(timezone.utc)`); inject a clock where logic depends on time (fatigue, validity windows, retries).
 - Style: `ruff` (lint + format), line length 100. Docstrings on public classes/functions; comments explain *why*, not *what*.
@@ -111,6 +116,7 @@ make demo-delivery # PhonePe signed webhook + HDFC inbox (needs ALLOW_LOCAL_WEBH
 make demo      # DEV only (asks): reset + seed, start the API, 5 POST → ROUTE → RESPOND scenarios
 make demo-external # same, Diwali only, PhonePe as an external agent via agents_sim/sdk.py
 make eval      # routing quality report on labeled set
+make simulate  # learning-loop simulation on the TEST db (mock LLM) -> docs/learning_curve.md
 make lint      # ruff + mypy
 ```
 

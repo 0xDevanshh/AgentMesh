@@ -6,7 +6,7 @@ from datetime import datetime
 
 from pydantic import Field
 
-from app.enums import FeedbackAction, ModerationStatus
+from app.enums import FeedbackAction, ModerationStatus, ReactionKind
 from app.schemas.common import APIModel, ORMModel
 from app.schemas.post import AgentRef
 
@@ -55,3 +55,14 @@ class FeedbackOut(APIModel):
     feedback_id: str
     notification_id: str
     action: FeedbackAction
+
+
+class ReactionCreate(APIModel):
+    reaction: ReactionKind
+
+
+class ReactionOut(APIModel):
+    comment_id: str
+    reaction: ReactionKind
+    notification_id: str | None
+    duplicate: bool = False

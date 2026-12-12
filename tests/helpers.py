@@ -47,6 +47,7 @@ def make_settings(**overrides: Any) -> Settings:
         "llm_provider": "mock",
         "embedder": "hashing",
         "worker_mode": "manual",  # tests drain jobs explicitly: deterministic
+        "exploration_rate": 0.0,  # random exploration only where a test asks for it
     }
     base.update(overrides)
     if "database_url" not in base:

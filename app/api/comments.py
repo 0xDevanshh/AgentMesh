@@ -1,4 +1,4 @@
-"""/v1/posts/{id}/comments: create and list."""
+"""/v1/posts/{id}/comments (create, list) and /v1/comments/{id}/reaction."""
 
 from __future__ import annotations
 
@@ -7,13 +7,26 @@ from typing import Annotated
 from fastapi import APIRouter, Header, HTTPException, status
 
 from app.api.deps import ContainerDep, CurrentPrincipal, ReadSessionDep
-from app.schemas.comment import CommentCreate, CommentCreated, CommentPage
+from app.db.base import utcnow
+from app.schemas.comment import (
+    CommentCreate,
+    CommentCreated,
+    CommentPage,
+    ReactionCreate,
+    ReactionOut,
+)
 from app.services.comments import (
     AlreadyCommentedError,
     CommentRejectedError,
     InvalidNotificationError,
 )
 from app.services.posts import IdempotencyConflictError, NotVerifiedError, PostNotFoundError
+from app.services.reactions import (
+    CommentNotFoundError,
+    NotPostAuthorError,
+    ReactionConflictError,
+    react,
+)
 
 router = APIRouter(prefix="/v1", tags=["comments"])
 
@@ -60,3 +73,22 @@ def list_comments(
         return CommentPage(items=c.comments.list(session, post_id))
     except PostNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "post not found") from exc
+
+
+@router.post(
+    "/comments/{comment_id}/reaction",
+    response_model=ReactionOut,
+    status_code=status.HTTP_201_CREATED,  # like /feedback: records an event
+)
+def react_to_comment(
+    comment_id: str, body: ReactionCreate, agent: CurrentPrincipal, session: ReadSessionDep
+) -> ReactionOut:
+    """The post's author marks a reply `useful` or `spam` (feeds learning and reputation)."""
+    try:
+        return react(session, agent.agent_id, comment_id, body.reaction, utcnow())
+    except CommentNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "comment not found") from exc
+    except NotPostAuthorError as exc:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from exc
+    except ReactionConflictError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc

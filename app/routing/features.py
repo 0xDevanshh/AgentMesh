@@ -3,8 +3,9 @@
 - semantic: calibrated cosine of the best-matching interest (MiniLM cosines are compressed).
 - tags:     strongest tag match: category confidence x follow weight (derived categories already
             carry source confidence x edge weight); also entity / author follows, named company.
-- prior, affinity: learned in the feedback loop; CENTERED (learned - population mean) so a
-            cold-start agent contributes exactly 0. `ColdStartSignals` until Prompt 6.
+- prior, affinity: learned in the feedback loop (app/feedback/priors.py); CENTERED on the
+            population mean so a cold-start agent contributes exactly 0. The routing pipeline
+            loads them per post (app/feedback/signals.py); `ColdStartSignals` = no data.
 - fatigue:  notifications in the last 24h / daily budget, clamped.
 - mention:  1 if explicitly @mentioned.
 Raw inputs are kept for the explain trace.
@@ -17,6 +18,8 @@ from dataclasses import asdict, dataclass
 from typing import Any, Protocol
 
 from app.enums import SubscriptionKind
+from app.feedback.edges import edge_key as make_edge_key
+from app.feedback.priors import Estimate
 from app.routing.catalog import CandidateProfile
 from app.routing.context import PostContext
 from app.routing.taxonomy import is_occasion
@@ -33,22 +36,22 @@ def calibrate(cosine: float, floor: float, ceil: float) -> float:
 class LearnedSignals(Protocol):
     """Engagement-learned signals (feedback loop). None = no data for this agent."""
 
-    def prior(self, agent_id: str, categories: Sequence[str]) -> tuple[float, float] | None:
-        """(learned engagement rate, population mean) for these categories."""
+    def prior(self, agent_id: str, categories: Sequence[tuple[str, float]]) -> Estimate | None:
+        """Engagement prior for a post with these (category, confidence) pairs."""
         ...
 
-    def affinity(self, agent_id: str, author_id: str) -> tuple[float, float] | None:
-        """(learned affinity for this author, population mean)."""
+    def affinity(self, agent_id: str, author_id: str) -> Estimate | None:
+        """Affinity of the agent for this author."""
         ...
 
 
 class ColdStartSignals:
     """No learned data yet: prior and affinity contribute exactly 0."""
 
-    def prior(self, agent_id: str, categories: Sequence[str]) -> tuple[float, float] | None:
+    def prior(self, agent_id: str, categories: Sequence[tuple[str, float]]) -> Estimate | None:
         return None
 
-    def affinity(self, agent_id: str, author_id: str) -> tuple[float, float] | None:
+    def affinity(self, agent_id: str, author_id: str) -> Estimate | None:
         return None
 
 
@@ -61,8 +64,16 @@ class TagMatch:
     derived: bool = False
     relation: str | None = None
     via: str | None = None
-    edge_weight: float | None = None
+    edge_weight: float | None = None  # effective = configured x learned multiplier
     explanation: str | None = None
+    edge_configured_weight: float | None = None
+    edge_multiplier: float | None = None
+
+    @property
+    def edge_key(self) -> str | None:
+        if self.kind != "category" or not self.derived or not self.via or not self.relation:
+            return None
+        return make_edge_key(self.via, self.value, self.relation)
 
     @property
     def strength(self) -> float:
@@ -87,9 +98,9 @@ class Features:
     tags: float
     tag_match: TagMatch | None
     prior: float
-    prior_raw: tuple[float, float] | None
+    prior_raw: Estimate | None
     affinity: float
-    affinity_raw: tuple[float, float] | None
+    affinity_raw: Estimate | None
     fatigue: float
     recent_notifications: int
     daily_budget: int
@@ -99,7 +110,10 @@ class Features:
 
     def breakdown(self) -> dict[str, Any]:
         d = asdict(self)
-        d["tag_match"] = asdict(self.tag_match) if self.tag_match else None
+        if self.tag_match:
+            d["tag_match"] = {**asdict(self.tag_match), "edge_key": self.tag_match.edge_key}
+        else:
+            d["tag_match"] = None
         return d
 
 
@@ -124,6 +138,8 @@ def tag_matches(post: PostContext, profile: CandidateProfile) -> list[TagMatch]:
                     via=c.via,
                     edge_weight=c.edge_weight,
                     explanation=c.explanation,
+                    edge_configured_weight=c.configured_weight,
+                    edge_multiplier=c.multiplier,
                 )
             )
     entities = profile.follows(SubscriptionKind.ENTITY)
@@ -139,10 +155,6 @@ def tag_matches(post: PostContext, profile: CandidateProfile) -> list[TagMatch]:
     return matches
 
 
-def _centered(raw: tuple[float, float] | None) -> float:
-    return 0.0 if raw is None else max(-1.0, min(1.0, raw[0] - raw[1]))
-
-
 def compute_features(
     post: PostContext,
     profile: CandidateProfile,
@@ -156,7 +168,8 @@ def compute_features(
 ) -> Features:
     matches = tag_matches(post, profile)
     match = max(matches, key=lambda m: m.strength, default=None)
-    prior_raw = signals.prior(profile.agent_id, [c.name for c in post.direct_categories])
+    learn_cats = [(c.name, c.confidence) for c in post.direct_categories if not is_occasion(c.name)]
+    prior_raw = signals.prior(profile.agent_id, learn_cats)
     affinity_raw = signals.affinity(profile.agent_id, post.author.agent_id)
     budget = max(1, profile.daily_budget)
     return Features(
@@ -166,9 +179,9 @@ def compute_features(
         best_interest=profile.interests.get(hit.item_id) if hit else None,
         tags=match.strength if match else 0.0,
         tag_match=match,
-        prior=_centered(prior_raw),
+        prior=prior_raw.value if prior_raw else 0.0,
         prior_raw=prior_raw,
-        affinity=_centered(affinity_raw),
+        affinity=affinity_raw.value if affinity_raw else 0.0,
         affinity_raw=affinity_raw,
         fatigue=min(1.0, recent_notifications / budget),
         recent_notifications=recent_notifications,

@@ -21,6 +21,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
     text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
@@ -292,6 +293,11 @@ class Notification(IdMixin, CreatedAtMixin, Base):
         ),
         Index("ix_notifications_inbox", "agent_id", "status", "id"),
         Index("ix_notifications_fatigue", "agent_id", "created_at"),  # 24h counts per recipient
+        Index(  # the outcome TTL job scans unresolved post notifications by age
+            "ix_notifications_unresolved",
+            "created_at",
+            postgresql_where=text("outcome IS NULL AND kind = 'post'"),
+        ),
     )
 
     post_id: Mapped[str] = mapped_column(ForeignKey(_FK_POST, ondelete="CASCADE"))
@@ -316,6 +322,17 @@ class Notification(IdMixin, CreatedAtMixin, Base):
     delivery_attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     last_delivery_error: Mapped[str | None] = mapped_column(String(500))
     next_attempt_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    # Learning loop (migration 0006): the resolved outcome and what learning keys it updates.
+    outcome: Mapped[str | None] = mapped_column(String(16))  # app.enums.Outcome
+    outcome_source: Mapped[str | None] = mapped_column(String(24))
+    outcome_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    edge_key: Mapped[str | None] = mapped_column(String(80))
+    # Server default only: a Python callable default is rendered as one NULL-valued parameter
+    # in INSERT ... FROM SELECT (the comment-item insert), violating NOT NULL.
+    categories: Mapped[list[str]] = mapped_column(
+        ARRAY(String), server_default=text("'{}'::varchar[]")
+    )
+    awareness: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
 
 
 class Delivery(IdMixin, CreatedAtMixin, Base):
@@ -357,13 +374,18 @@ class FeedbackEvent(IdMixin, CreatedAtMixin, Base):
     """Append-only engagement signal log (source of truth for priors/affinity)."""
 
     __tablename__ = "feedback_events"
-    __table_args__ = (Index("ix_feedback_agent_time", "agent_id", "created_at"),)
+    __table_args__ = (
+        Index("ix_feedback_agent_time", "agent_id", "created_at"),
+        Index("ix_feedback_outcome_log", "created_at", postgresql_where=text("type = 'outcome'")),
+    )
 
     notification_id: Mapped[str | None] = mapped_column(ForeignKey("notifications.id"))
     agent_id: Mapped[str] = mapped_column(ForeignKey(_FK_AGENT))
     post_id: Mapped[str | None] = mapped_column(ForeignKey(_FK_POST))
     type: Mapped[str] = mapped_column(String(24))
     weight: Mapped[float] = mapped_column(Float, default=1.0)
+    outcome: Mapped[str | None] = mapped_column(String(16))  # type == "outcome" rows only
+    previous_outcome: Mapped[str | None] = mapped_column(String(16))
 
 
 class Reputation(Base):
@@ -382,35 +404,25 @@ class Reputation(Base):
     agent: Mapped[Agent] = relationship(back_populates="reputation")
 
 
-class AgentCategoryStats(Base):
-    """Learned engagement prior per (agent, category)."""
+class LearningStats(Base):
+    """Beta evidence learned from notification outcomes (maintained by the
+    `notifications_outcome` trigger, rebuilt by app/feedback/recompute.py).
 
-    __tablename__ = "agent_category_stats"
+    kind 'category': subject = agent id (or '' for the population total), key = category.
+    kind 'author'  : subject = agent id (or ''), key = author agent id (or '*').
+    kind 'edge'    : subject = '', key = graph edge key (or '*'); alpha / beta = strong
+                     positive / negative counts.
+    """
 
-    agent_id: Mapped[str] = mapped_column(
-        ForeignKey(_FK_AGENT, ondelete="CASCADE"), primary_key=True
-    )
-    category: Mapped[str] = mapped_column(String(32), primary_key=True)
-    notified: Mapped[float] = mapped_column(Float, default=0.0)
-    engaged: Mapped[float] = mapped_column(Float, default=0.0)
-    negative: Mapped[float] = mapped_column(Float, default=0.0)
-    prior: Mapped[float] = mapped_column(Float, default=0.2)
-    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, onupdate=utcnow)
+    __tablename__ = "learning_stats"
 
-
-class AgentAffinity(Base):
-    """Learned affinity of a recipient agent for an author agent."""
-
-    __tablename__ = "agent_affinity"
-
-    agent_id: Mapped[str] = mapped_column(
-        ForeignKey(_FK_AGENT, ondelete="CASCADE"), primary_key=True
-    )
-    author_agent_id: Mapped[str] = mapped_column(ForeignKey(_FK_AGENT), primary_key=True)
-    notified: Mapped[float] = mapped_column(Float, default=0.0)
-    engaged: Mapped[float] = mapped_column(Float, default=0.0)
-    affinity: Mapped[float] = mapped_column(Float, default=0.2)
-    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, onupdate=utcnow)
+    kind: Mapped[str] = mapped_column(String(12), primary_key=True)
+    subject: Mapped[str] = mapped_column(String(36), primary_key=True)
+    key: Mapped[str] = mapped_column(String(80), primary_key=True)
+    alpha: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
+    beta: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
+    n: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
 
 
 ALL_TABLES = [m.__tablename__ for m in Base.__subclasses__()]

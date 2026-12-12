@@ -71,7 +71,10 @@ def test_comment_marks_notification_commented_records_feedback_and_tells_the_aut
         events = s.scalars(select(FeedbackEvent).where(FeedbackEvent.post_id == routed_post)).all()
         post = s.get(Post, routed_post)
         assert post is not None and post.comment_count == 1
-    assert [(e.type, e.notification_id) for e in events] == [("commented", note.id)]
+    assert [(e.type, e.notification_id) for e in events if e.type != "outcome"] == [
+        ("commented", note.id)
+    ]
+    assert [e.outcome for e in events if e.type == "outcome"] == ["strong_positive"]
 
     listed = client.get(f"/v1/posts/{routed_post}/comments", headers=auth(keys["hdfcbank"]))
     (item,) = listed.json()["items"]
@@ -164,5 +167,9 @@ def test_feedback_not_relevant_and_useful(
     with container.session_factory() as s:
         types = s.scalars(select(FeedbackEvent.type).where(
             FeedbackEvent.notification_id == note.id).order_by(FeedbackEvent.id)).all()  # fmt: skip
-    assert types == ["marked_irrelevant", "useful"]
+    # The first strong outcome wins: the later "useful" is recorded but doesn't flip it, so
+    # there is exactly one outcome event.
+    assert [t for t in types if t != "outcome"] == ["marked_irrelevant", "useful"]
+    assert types.count("outcome") == 1
+    assert notification(container, routed_post, "hdfcbank").outcome == "strong_negative"
     assert notification(container, routed_post, "hdfcbank").status == "acked"

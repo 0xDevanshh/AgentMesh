@@ -20,6 +20,8 @@ from app.delivery.url_guard import Resolver, system_resolver
 from app.delivery.webhook import WebhookClient
 from app.embeddings.base import Embedder
 from app.embeddings.factory import build_embedder
+from app.feedback.recompute import FeedbackMaintenance
+from app.feedback.scheduler import FeedbackScheduler
 from app.llm.base import LLMClient
 from app.llm.factory import build_llm
 from app.responder.job import HostedResponder
@@ -61,6 +63,8 @@ class Container:
     webhooks: WebhookClient
     dispatcher: NotificationDispatcher
     responder: Responder
+    feedback: FeedbackMaintenance
+    feedback_scheduler: FeedbackScheduler
     # False when the engine was injected (tests share one): the app lifespan must not dispose it.
     owns_engine: bool = True
 
@@ -138,6 +142,8 @@ def build_container(
         catalog.invalidate()
         auth_cache.clear()
 
+    feedback = FeedbackMaintenance(session_factory, settings, on_change=catalog.invalidate)
+
     return Container(
         settings=settings,
         engine=engine,
@@ -163,5 +169,7 @@ def build_container(
         webhooks=webhooks,
         dispatcher=dispatcher,
         responder=responder,
+        feedback=feedback,
+        feedback_scheduler=FeedbackScheduler(feedback, settings.feedback_interval_seconds),
         owns_engine=owns_engine,
     )

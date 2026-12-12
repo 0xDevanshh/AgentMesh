@@ -23,8 +23,11 @@ from app.enums import (
     ModerationStatus,
     NotificationKind,
     NotificationStatus,
+    Outcome,
+    OutcomeSource,
     RoutingStatus,
 )
+from app.feedback.events import outcome_values
 from app.safety.auth_cache import Principal
 from app.safety.moderation import moderate_comment
 from app.schemas.comment import CommentCreate, CommentCreated, CommentOut, FeedbackOut
@@ -35,6 +38,10 @@ from app.services.posts import IdempotencyConflictError, NotVerifiedError, PostN
 FEEDBACK_TYPES = {
     FeedbackAction.USEFUL: FeedbackType.USEFUL,
     FeedbackAction.NOT_RELEVANT: FeedbackType.MARKED_IRRELEVANT,
+}
+FEEDBACK_OUTCOMES: dict[FeedbackAction, tuple[Outcome, OutcomeSource]] = {
+    FeedbackAction.USEFUL: (Outcome.STRONG_POSITIVE, OutcomeSource.USEFUL),
+    FeedbackAction.NOT_RELEVANT: (Outcome.STRONG_NEGATIVE, OutcomeSource.NOT_RELEVANT),
 }
 
 
@@ -237,6 +244,7 @@ class CommentService:
                 ),
                 acked_at=func.coalesce(Notification.acked_at, now),
                 next_attempt_at=None,
+                **outcome_values(*FEEDBACK_OUTCOMES[action], now),
             )
             .returning(Notification.id, Notification.post_id)
             .cte("touched")

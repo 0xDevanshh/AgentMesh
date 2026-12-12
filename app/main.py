@@ -44,6 +44,7 @@ def create_app(settings: Settings | None = None, container: Container | None = N
         recovered = container.jobs.recover_stale() if status.jobs.get("running") else 0
         if settings.worker_mode == "async":
             await container.worker.start()
+            await container.feedback_scheduler.start()
         log.info(
             "ready: schema=%s (first DB round trip %.0f ms) embedder=%s llm=%s "
             "vectors=%d agents/%d interests, jobs=%s (re-queued %d), worker=%s",
@@ -60,6 +61,7 @@ def create_app(settings: Settings | None = None, container: Container | None = N
         try:
             yield
         finally:
+            await container.feedback_scheduler.stop()
             await container.worker.stop()
             if container.owns_engine:
                 container.engine.dispose()

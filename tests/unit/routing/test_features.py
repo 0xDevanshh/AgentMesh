@@ -5,6 +5,7 @@ from collections.abc import Sequence
 import pytest
 
 from app.enums import Relation, SubscriptionKind, SubscriptionType
+from app.feedback.priors import Estimate
 from app.routing.features import (
     NAMED_ENTITY_CONFIDENCE,
     ColdStartSignals,
@@ -82,16 +83,17 @@ def test_cold_start_prior_and_affinity_are_exactly_zero() -> None:
     assert f.prior_raw is None and f.affinity_raw is None
 
 
-def test_learned_signals_are_centered() -> None:
+def test_learned_signals_flow_into_the_features() -> None:
     class Learned:
-        def prior(self, agent_id: str, categories: Sequence[str]) -> tuple[float, float]:
-            return (0.5, 0.2)
+        def prior(self, agent_id: str, categories: Sequence[tuple[str, float]]) -> Estimate | None:
+            return Estimate(value=0.3)
 
-        def affinity(self, agent_id: str, author_id: str) -> tuple[float, float]:
-            return (0.1, 0.3)
+        def affinity(self, agent_id: str, author_id: str) -> Estimate | None:
+            return Estimate(value=-0.2)
 
     f = features(signals=Learned())
     assert f.prior == pytest.approx(0.3) and f.affinity == pytest.approx(-0.2)
+    assert f.prior_raw == Estimate(value=0.3)
 
 
 @pytest.mark.parametrize(

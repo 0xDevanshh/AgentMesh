@@ -54,6 +54,11 @@ def build_reason(
             f"Dropped: daily notification budget used ({features.recent_notifications}/"
             f"{features.daily_budget}). Would have been: {lead}."
         )
+    elif stage is DecisionStage.EXPLORATION:
+        text = (
+            f"Exploration: score {score:.2f} is just below the notify threshold "
+            f"{notify_threshold:.2f}; sent to learn whether this match is relevant. {lead}.{tail}"
+        )
     elif stage is DecisionStage.POST_CAP:
         text = f"Dropped: per-post cap of {max_per_post} notifications reached. {lead}.{tail}"
     elif stage is DecisionStage.JUDGE and verdict is not None:

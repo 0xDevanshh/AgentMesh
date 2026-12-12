@@ -7,7 +7,7 @@ EMBEDDING_MODEL ?= sentence-transformers/all-MiniLM-L6-v2
 OFFLINE := HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
 
 .DEFAULT_GOAL := help
-.PHONY: help install model migrate reset-db run test test-fast test-live test-all seed demo demo-external demo-fresh demo-routing demo-delivery eval lint fmt clean
+.PHONY: help install model migrate reset-db run test test-fast test-live test-all seed demo demo-external demo-fresh demo-routing demo-delivery eval simulate lint fmt clean
 
 help: ## Show targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-13s %s\n", $$1, $$2}'
@@ -69,6 +69,9 @@ demo-delivery: ## PhonePe webhook (local signed receiver) + HDFC inbox for the D
 
 eval: ## Routing quality report (precision / recall / F1) on data/eval
 	$(OFFLINE) $(PY) -m scripts.eval
+
+simulate: ## Learning-loop simulation on the TEST database (mock LLM) -> docs/learning_curve.md
+	$(OFFLINE) $(PY) -m scripts.simulate_feedback
 
 lint: ## Ruff lint + mypy
 	$(BIN)/ruff check app tests scripts

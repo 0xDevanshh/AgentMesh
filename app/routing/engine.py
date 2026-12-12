@@ -7,6 +7,7 @@ filtered and dropped ones, comes back with features, score, decision, stage and 
 
 from __future__ import annotations
 
+import random
 import time
 from collections import Counter
 from collections.abc import Callable, Mapping
@@ -15,6 +16,7 @@ from typing import Any
 
 from app.config import Settings
 from app.enums import Decision, DecisionStage
+from app.feedback.labels import is_awareness
 from app.routing.angles import deterministic_angle
 from app.routing.candidates import (
     Candidate,
@@ -24,15 +26,26 @@ from app.routing.candidates import (
 )
 from app.routing.catalog import AgentCatalog
 from app.routing.context import PostContext
-from app.routing.decision import DecisionConfig, Scored, decide
+from app.routing.decision import DecisionConfig, ExploreFn, Scored, decide
 from app.routing.features import LearnedSignals, compute_features
-from app.routing.filters import FilterContext, apply_hard_filters
+from app.routing.filters import FilterContext, apply_hard_filters, are_competitors
 from app.routing.judge import Judge, JudgeItem, JudgeVerdict
 from app.routing.reasons import build_reason, filter_reason
 from app.routing.scoring import Weights, score
 from app.vector.base import OwnerHit, VectorIndex
 
-RecentCounts = Callable[[list[str]], Mapping[str, int]]
+
+@dataclass(frozen=True)
+class CandidateData:
+    """Per-candidate DB inputs, loaded in one batched statement: fatigue counts and the learned
+    signals (priors, affinity) for this post."""
+
+    recent: Mapping[str, int]
+    signals: LearnedSignals | None = None  # None -> the engine's default (cold start)
+
+
+# Returns plain fatigue counts (tests, scripts) or CandidateData (the pipeline).
+RecentCounts = Callable[[list[str]], "Mapping[str, int] | CandidateData"]
 
 
 @dataclass(frozen=True)
@@ -43,6 +56,8 @@ class EngineConfig:
     sim_ceil: float
     weights: Weights
     decision: DecisionConfig
+    exploration_rate: float = 0.0
+    exploration_seed: int | None = None
 
     @classmethod
     def from_settings(cls, s: Settings) -> EngineConfig:
@@ -58,6 +73,8 @@ class EngineConfig:
                 judge_max_calls=s.judge_max_calls_per_post,
                 max_per_post=s.max_notifications_per_post,
             ),
+            exploration_rate=s.exploration_rate,
+            exploration_seed=s.exploration_seed,
         )
 
 
@@ -72,6 +89,12 @@ class CandidateOutcome:
     reason: str
     breakdown: dict[str, Any]  # features + contributions + judge, stored as JSON
     suggested_angle: str | None = None
+    edge_key: str | None = None  # graph edge behind the match (edge learning)
+    awareness: bool = False  # market / regulatory update, or the author is a competitor
+
+    @property
+    def exploration(self) -> bool:
+        return self.stage is DecisionStage.EXPLORATION
 
 
 @dataclass
@@ -100,6 +123,7 @@ class RoutingEngine:
         self._judge = judge
         self._signals = signals
         self.cfg = cfg
+        self._rng = random.Random(cfg.exploration_seed)
 
     def route(
         self,
@@ -160,7 +184,10 @@ class RoutingEngine:
                 passed.append(c)
             else:
                 filtered[c.agent_id] = (res.code or "filtered", res.reason or "")
-        counts = recent_counts([c.agent_id for c in passed]) if passed else {}
+        loaded = recent_counts([c.agent_id for c in passed]) if passed else {}
+        data = loaded if isinstance(loaded, CandidateData) else CandidateData(loaded)
+        counts = data.recent
+        signals = data.signals or self._signals
         t_filter = t()
 
         scored: list[Scored] = []
@@ -173,7 +200,7 @@ class RoutingEngine:
                 hits.get(c.agent_id),
                 recent_notifications=counts.get(c.agent_id, 0),
                 mentioned=c.mentioned,
-                signals=self._signals,
+                signals=signals,
                 sim_floor=cfg.sim_floor,
                 sim_ceil=cfg.sim_ceil,
             )
@@ -220,7 +247,7 @@ class RoutingEngine:
             finally:
                 judge_time[0] += t() - start
 
-        stats = decide(live, self.cfg.decision, judge_fn)
+        stats = decide(live, self.cfg.decision, judge_fn, self._explore_fn(post))
         for s in scored:
             if s.candidate.agent_id in filtered:
                 s.set(Decision.FILTERED, DecisionStage.FILTER)
@@ -244,6 +271,7 @@ class RoutingEngine:
             "judge_yes": _count(outcomes, Decision.NOTIFY, DecisionStage.JUDGE),
             "judge_no": _count(outcomes, Decision.DROP, DecisionStage.JUDGE),
             "judge_errors": stats.judge_errors,
+            "explored": stats.explored,
             "dropped": sum(o.decision is Decision.DROP for o in outcomes),
             "notified": sum(o.decision is Decision.NOTIFY for o in outcomes),
             "latency_ms": {
@@ -255,6 +283,26 @@ class RoutingEngine:
             },
         }
         return RoutingResult(outcomes=outcomes, metrics=metrics)
+
+    def _explore_fn(self, post: PostContext) -> ExploreFn | None:
+        """Eligible: a non-occasion category match, not a competitor of the author (blocked /
+        muted agents are filtered and over-budget ones dropped before this). Then a coin flip
+        with p = exploration_rate (seeded RNG: reproducible in tests and simulations)."""
+        rate = self.cfg.exploration_rate
+        if rate <= 0:
+            return None
+
+        def explore(s: Scored) -> bool:
+            m = s.features.tag_match
+            if m is None or m.kind != "category" or m.occasion_only or s.features.occasion_only:
+                return False
+            if are_competitors(post.author, s.profile.view):
+                return False
+            if s.features.recent_notifications >= s.features.daily_budget:
+                return False
+            return self._rng.random() < rate
+
+        return explore
 
     def _outcome(
         self, post: PostContext, s: Scored, filtered: tuple[str, str] | None
@@ -299,6 +347,8 @@ class RoutingEngine:
             reason=reason,
             breakdown=breakdown,
             suggested_angle=self._angle(s, post),
+            edge_key=s.features.tag_match.edge_key if s.features.tag_match else None,
+            awareness=is_awareness(post.intent, are_competitors(post.author, s.profile.view)),
         )
 
     @staticmethod

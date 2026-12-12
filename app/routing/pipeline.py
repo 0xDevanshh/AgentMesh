@@ -11,7 +11,10 @@ tests/integration/test_routing_queries.py):
 1. load: post + enrichment + already-notified agents + "routed before?" + the transaction-local
    pgvector settings, in one statement (then the read transaction is committed: the batched
    judge's LLM call runs with no transaction or connection held);
-2. ANN search; 3. exact scores for tag/mention-only candidates; 4. one batched fatigue count;
+   Learned edge stats (app/feedback/edges.py) ride along as one aggregated column;
+2. ANN search; 3. exact scores for tag/mention-only candidates; 4. one batched statement with the
+   fatigue counts AND the learned stats (priors per (agent, category), author affinity, their
+   population totals) for every candidate;
 5. the combined write (decisions, notifications, post, enrichment, job done), run by the queue.
 A re-run also deletes the previous decisions first (one more statement). The agent catalog comes
 from the per-process cache (3 queries only when it is rebuilt).
@@ -28,21 +31,47 @@ from datetime import datetime, timedelta
 from typing import Any
 
 import numpy as np
-from sqlalchemy import ARRAY, String, delete, exists, func, insert, select, update
+from sqlalchemy import (
+    ARRAY,
+    Float,
+    String,
+    and_,
+    cast,
+    delete,
+    exists,
+    func,
+    insert,
+    literal,
+    or_,
+    select,
+    text,
+    union_all,
+    update,
+)
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.expression import UpdateBase
 
 from app.config import Settings
 from app.db.base import utcnow, uuid7
-from app.db.models import Notification, Post, PostEnrichment, RoutingDecisionRecord
+from app.db.models import (
+    LearningStats,
+    Notification,
+    Post,
+    PostEnrichment,
+    RoutingDecisionRecord,
+)
 from app.db.query_stats import track_queries
 from app.enums import Decision, EntityType, NotificationKind, NotificationStatus, RoutingStatus
+from app.feedback.edges import EdgeConfig, multipliers
+from app.feedback.priors import BetaConfig, Evidence
+from app.feedback.signals import ALL_AUTHORS, StatsSignals
 from app.routing.catalog import AgentCatalog
 from app.routing.context import PostContext
-from app.routing.engine import RoutingEngine, RoutingResult
+from app.routing.engine import CandidateData, RoutingEngine, RoutingResult
 from app.routing.filters import AgentView
 from app.routing.relations import CategoryGraph
+from app.routing.taxonomy import is_occasion
 from app.services.agents import load_agent, to_agent_view
 from app.services.catalog import CatalogCache
 from app.vector.pgvector_index import PgVectorIndex
@@ -56,6 +85,7 @@ class _Loaded:
     enrichment: PostEnrichment
     already: frozenset[str]
     rerun: bool
+    edge_stats: dict[str, Evidence] = field(default_factory=dict)
 
 
 @dataclass
@@ -77,9 +107,16 @@ class RoutingPipeline:
         self._graph = graph
         self._catalog = catalog
         self._settings = settings
+        self._beta = beta_config(settings)
+        self._edges = EdgeConfig(min_outcomes=settings.edge_min_outcomes)
 
     def build_context(
-        self, post: Post, enrichment: PostEnrichment, author: AgentView, now: datetime
+        self,
+        post: Post,
+        enrichment: PostEnrichment,
+        author: AgentView,
+        now: datetime,
+        edge_multipliers: Mapping[str, float] | None = None,
     ) -> PostContext:
         direct = dict(enrichment.category_confidence or {}) or {
             c: 0.5 for c in enrichment.categories
@@ -95,7 +132,7 @@ class RoutingPipeline:
             now=now,
             summary=enrichment.summary,
             intent=enrichment.intent,
-            categories=tuple(self._graph.expand(direct, enrichment.intent)),
+            categories=tuple(self._graph.expand(direct, enrichment.intent, edge_multipliers)),
             entity_names=tuple(dict.fromkeys(str(e["name"]).lower() for e in entities)),
             named_agents={
                 str(e["resolved_agent_id"]): str(e["name"])
@@ -112,17 +149,54 @@ class RoutingPipeline:
         profile = catalog.get(author_id)
         return profile.view if profile else to_agent_view(load_agent(session, author_id))
 
-    def _recent_counts(self, session: Session, since: datetime, ids: list[str]) -> dict[str, int]:
-        rows = session.execute(
-            select(Notification.agent_id, func.count())
+    def _candidate_data(
+        self, session: Session, ctx: PostContext, since: datetime, ids: list[str]
+    ) -> CandidateData:
+        """Statement 4: fatigue counts + learned stats for every candidate, one round trip."""
+        cats = learn_categories(ctx)
+        fatigue = (
+            select(
+                literal("fatigue").label("kind"),
+                Notification.agent_id.label("subject"),
+                literal("").label("key"),
+                cast(func.count(), Float).label("alpha"),
+                literal(0.0, Float).label("beta"),
+            )
             .where(
                 Notification.agent_id.in_(ids),
                 Notification.created_at >= since,
                 Notification.kind == NotificationKind.POST,  # comment items aren't fatigue
             )
             .group_by(Notification.agent_id)
-        ).all()
-        return {agent_id: int(n) for agent_id, n in rows}
+        )
+        learned = select(
+            LearningStats.kind, LearningStats.subject, LearningStats.key,
+            LearningStats.alpha, LearningStats.beta,
+        ).where(
+            or_(
+                and_(
+                    LearningStats.kind == "category",
+                    LearningStats.subject.in_([*ids, ""]),
+                    LearningStats.key.in_(cats or [""]),
+                ),
+                and_(
+                    LearningStats.kind == "author",
+                    or_(
+                        and_(LearningStats.subject.in_(ids),
+                             LearningStats.key == ctx.author.agent_id),
+                        and_(LearningStats.subject == "", LearningStats.key == ALL_AUTHORS),
+                    ),
+                ),
+            )
+        )  # fmt: skip
+        recent: dict[str, int] = {}
+        signals = StatsSignals(self._beta)
+        for kind, subject, key, alpha, beta in session.execute(union_all(fatigue, learned)):
+            if kind == "fatigue":
+                recent[subject] = int(alpha)
+            else:
+                signals.add(kind, subject, key, float(alpha), float(beta))
+        return CandidateData(recent, signals)
 
     def _load(self, session: Session, post_id: str) -> _Loaded | None:
         """Statement 1: everything routing needs about the post, plus the pgvector settings."""
@@ -133,11 +207,31 @@ class RoutingPipeline:
             type_=ARRAY(String),
         )
         rerun = exists().where(RoutingDecisionRecord.post_id == Post.id)
+        edges = (
+            select(
+                func.coalesce(
+                    func.jsonb_object_agg(
+                        LearningStats.key,
+                        func.jsonb_build_array(LearningStats.alpha, LearningStats.beta),
+                    ),
+                    text("'{}'::jsonb"),
+                )
+            )
+            .where(LearningStats.kind == "edge")
+            .scalar_subquery()
+        )
         settings = PgVectorIndex.transaction_settings(
             self._settings.ann_top_k, self._settings.ann_scan_multiplier
         )
         row = session.execute(
-            select(Post, PostEnrichment, already.label("already"), rerun.label("rerun"), *settings)
+            select(
+                Post,
+                PostEnrichment,
+                already.label("already"),
+                rerun.label("rerun"),
+                edges.label("edges"),
+                *settings,
+            )
             .join(PostEnrichment, PostEnrichment.post_id == Post.id, isouter=True)
             .where(Post.id == post_id)
         ).first()
@@ -146,7 +240,8 @@ class RoutingPipeline:
         post, enrichment = row[0], row[1]
         if enrichment is None:
             raise ValueError(f"post {post_id} has no enrichment")
-        return _Loaded(post, enrichment, frozenset(row.already or ()), bool(row.rerun))
+        edge_stats = {k: Evidence(float(v[0]), float(v[1])) for k, v in (row.edges or {}).items()}
+        return _Loaded(post, enrichment, frozenset(row.already or ()), bool(row.rerun), edge_stats)
 
     def route(self, session: Session, post_id: str) -> RoutePlan | None:
         # (route_post's job session; committed below before the judge's LLM call)
@@ -171,6 +266,7 @@ class RoutingPipeline:
                 loaded.enrichment,
                 self._author_view(session, catalog, loaded.post.author_agent_id),
                 now,
+                multipliers(loaded.edge_stats, self._edges),
             )
             since = now - timedelta(hours=self._settings.fatigue_window_hours)
             prepared = self._engine.prepare(
@@ -179,7 +275,7 @@ class RoutingPipeline:
                 PgVectorIndex(
                     session, scan_multiplier=self._settings.ann_scan_multiplier, configured=True
                 ),
-                lambda ids: self._recent_counts(session, since, ids),
+                lambda ids: self._candidate_data(session, ctx, since, ids),
                 already_notified=set(loaded.already),
             )
             if loaded.rerun:  # must precede the re-insert of the same (post, agent) keys
@@ -215,6 +311,7 @@ class RoutingPipeline:
         expires = ctx.valid_to or now + timedelta(days=self._settings.notification_ttl_days)
         decisions: list[dict[str, Any]] = []
         notifications: list[dict[str, Any]] = []
+        learn_cats = learn_categories(ctx)
         for o in result.outcomes:
             decisions.append(
                 {
@@ -239,7 +336,10 @@ class RoutingPipeline:
                         "stage": o.stage,
                         "reason": o.reason,
                         "score_breakdown": _notification_breakdown(o.breakdown, o.suggested_angle),
-                        "exploration": False,
+                        "exploration": o.exploration,
+                        "edge_key": o.edge_key,
+                        "categories": learn_cats,
+                        "awareness": o.awareness,
                         "status": NotificationStatus.QUEUED,
                         "kind": NotificationKind.POST,
                         "expires_at": expires,
@@ -267,6 +367,16 @@ class RoutingPipeline:
                 )
             )
         return writes
+
+
+def learn_categories(ctx: PostContext) -> list[str]:
+    """The post's direct, non-occasion categories: the keys its outcomes teach (priors)."""
+    return list(dict.fromkeys(c.name for c in ctx.direct_categories if not is_occasion(c.name)))
+
+
+def beta_config(settings: Settings) -> BetaConfig:
+    return BetaConfig(prior_strength=settings.learn_prior_strength,
+                      base_rate=settings.learn_base_rate)  # fmt: skip
 
 
 def _notification_breakdown(

@@ -25,14 +25,22 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import CTE, Integer, String, column, func, insert, literal, select, update, values
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.sql.dml import UpdateBase
 from sqlalchemy.sql.expression import Select
 
 from app.db.base import UTCDateTime, uuid7
 from app.db.models import Comment, FeedbackEvent, Notification, Post
-from app.enums import FeedbackType, ModerationStatus, NotificationKind, NotificationStatus
+from app.enums import (
+    FeedbackType,
+    ModerationStatus,
+    NotificationKind,
+    NotificationStatus,
+    Outcome,
+    OutcomeSource,
+)
+from app.feedback.events import outcome_values
 
 TIMESTAMPTZ = UTCDateTime()
 
@@ -144,6 +152,7 @@ def comment_write(
             status=NotificationStatus.COMMENTED,
             acked_at=func.coalesce(Notification.acked_at, ts),
             next_attempt_at=None,
+            **outcome_values(Outcome.STRONG_POSITIVE, OutcomeSource.COMMENTED, ts),
         ),
         insert(FeedbackEvent).from_select(
             ["id", "notification_id", "agent_id", "post_id", "type", "weight", "created_at"],
@@ -172,6 +181,9 @@ def comment_write(
                 "status",
                 "delivery_attempts",
                 "created_at",
+                # Explicit: column defaults are lost when this INSERT becomes a CTE.
+                "categories",
+                "awareness",
             ],
             select(
                 ins.c.item_id,
@@ -187,6 +199,8 @@ def comment_write(
                 literal(NotificationStatus.QUEUED.value, String),
                 literal(0, Integer),
                 ts,
+                literal([], ARRAY(String)),
+                literal(False),
             ).where(ins.c.author_agent_id != post_author_id),  # no item for self-replies
         ),
         update(Post)

@@ -13,7 +13,7 @@ from app.db.models import Agent, AgentProfile, Notification, Post, Subscription
 EXPECTED_TABLES = {
     "agents", "agent_profiles", "agent_interests", "subscriptions", "posts", "post_enrichment",
     "comments", "routing_decisions", "notifications", "deliveries", "feedback_events",
-    "reputation", "agent_category_stats", "agent_affinity",
+    "reputation", "learning_stats",
     "jobs",  # persisted job queue (added with the worker)
     "dead_letters",  # webhook deliveries that gave up (migration 0002)
 }  # fmt: skip

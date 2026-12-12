@@ -184,7 +184,9 @@ def test_cold_start_learned_contributions_are_exactly_zero(route: Callable[..., 
     for c in r.trace["candidates"]:
         contrib = c["features"]["contributions"]
         assert contrib["prior"] == 0.0 and contrib["affinity"] == 0.0
-        assert c["features"]["features"]["prior_raw"] is None
+        for raw in ("prior_raw", "affinity_raw"):
+            est = c["features"]["features"].get(raw)
+            assert est is None or est["value"] == 0.0
 
 
 def test_every_candidate_is_explained_and_sorted(route: Callable[..., Routed]) -> None:

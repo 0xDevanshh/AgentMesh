@@ -21,7 +21,8 @@ from sqlalchemy.orm import Session, aliased
 
 from app.db.models import Agent, Comment, Notification
 from app.delivery.payload import build_payload, payload_columns, with_payload_joins
-from app.enums import NotificationKind, NotificationStatus
+from app.enums import NotificationKind, NotificationStatus, OutcomeSource
+from app.feedback.events import ack_label, outcome_values
 from app.schemas.notification import AckOut, InboxComment, InboxItem, InboxPage
 
 Commenter = aliased(Agent, name="commenter")
@@ -116,6 +117,7 @@ def ack(session: Session, agent_id: str, notification_id: str, now: datetime) ->
             status=NotificationStatus.ACKED,
             acked_at=func.coalesce(Notification.acked_at, now),
             next_attempt_at=None,
+            **outcome_values(ack_label(), OutcomeSource.ACKED, now),
         )
         .returning(Notification.id, Notification.acked_at)
     ).first()

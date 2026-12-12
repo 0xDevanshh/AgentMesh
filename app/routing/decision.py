@@ -5,6 +5,8 @@ Order: @mentions notify (stage=mention) -> a match only through occasion categor
 (rule); score <= drop threshold -> drop (rule) -> gray zone, best first: the first
 `judge_max_calls` candidates go to ONE batched judge call; the rest, any candidate the judge
 didn't answer exactly once, or all of them if the call fails, notify iff score >= midpoint ->
+exploration: a random `exploration_rate` of the remaining gray-zone / just-below-threshold drops
+(score in [drop, notify), eligibility decided by the caller) notify with stage=exploration ->
 per-post cap keeps the highest-scoring notifications.
 Per-agent `threshold_offset` shifts both thresholds for that agent.
 """
@@ -61,14 +63,27 @@ class Scored:
 JudgeBatchFn = Callable[[list[Scored]], Mapping[str, JudgeVerdict]]
 
 
+# Exploration eligibility + coin flip for one dropped candidate (None = no exploration).
+ExploreFn = Callable[["Scored"], bool]
+EXPLORABLE_STAGES = frozenset(
+    {DecisionStage.RULE, DecisionStage.JUDGE, DecisionStage.JUDGE_CAP, DecisionStage.JUDGE_FALLBACK}
+)
+
+
 @dataclass(frozen=True)
 class DecisionStats:
     judge_calls: int  # LLM calls (0 or 1 per post)
     judged: int  # candidates sent to the judge
     judge_errors: int  # candidates that fell back because the judge failed or skipped them
+    explored: int = 0  # notified as exploration
 
 
-def decide(scored: list[Scored], cfg: DecisionConfig, judge: JudgeBatchFn) -> DecisionStats:
+def decide(
+    scored: list[Scored],
+    cfg: DecisionConfig,
+    judge: JudgeBatchFn,
+    explore: ExploreFn | None = None,
+) -> DecisionStats:
     """Set decision + stage on every Scored (mutates in place)."""
     gray: list[Scored] = []
     for s in scored:
@@ -91,8 +106,9 @@ def decide(scored: list[Scored], cfg: DecisionConfig, judge: JudgeBatchFn) -> De
     for s in over_cap:
         s.set(_by_midpoint(s, cfg), DecisionStage.JUDGE_CAP)
     if not batch:
+        explored = _explore(scored, cfg, explore)
         _apply_post_cap(scored, cfg.max_per_post)
-        return DecisionStats(judge_calls=0, judged=0, judge_errors=0)
+        return DecisionStats(judge_calls=0, judged=0, judge_errors=0, explored=explored)
 
     verdicts: Mapping[str, JudgeVerdict] = {}
     error = "judge returned no verdict for this agent"
@@ -113,8 +129,24 @@ def decide(scored: list[Scored], cfg: DecisionConfig, judge: JudgeBatchFn) -> De
     if errors:
         record_fallback("judge", f"score vs midpoint for {errors}/{len(batch)} ({error})")
 
+    explored = _explore(scored, cfg, explore)
     _apply_post_cap(scored, cfg.max_per_post)
-    return DecisionStats(judge_calls=1, judged=len(batch), judge_errors=errors)
+    return DecisionStats(judge_calls=1, judged=len(batch), judge_errors=errors, explored=explored)
+
+
+def _explore(scored: list[Scored], cfg: DecisionConfig, explore: ExploreFn | None) -> int:
+    """Notify a random share of just-below-threshold drops (score in [drop, notify))."""
+    if explore is None:
+        return 0
+    n = 0
+    for s in scored:
+        if s.decision is not Decision.DROP or s.stage not in EXPLORABLE_STAGES:
+            continue
+        notify_t, drop_t, _ = cfg.thresholds(s.profile.threshold_offset)
+        if drop_t <= s.total < notify_t and explore(s):
+            s.set(Decision.NOTIFY, DecisionStage.EXPLORATION)
+            n += 1
+    return n
 
 
 def _by_midpoint(s: Scored, cfg: DecisionConfig) -> Decision:

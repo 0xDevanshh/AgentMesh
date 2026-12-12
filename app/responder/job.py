@@ -34,8 +34,11 @@ from app.enums import (
     FeedbackType,
     NotificationKind,
     NotificationStatus,
+    Outcome,
+    OutcomeSource,
     ResponderMode,
 )
+from app.feedback.events import ack_label, outcome_values
 from app.llm.usage import run_in_context
 from app.responder import RESPOND_HOSTED
 from app.responder.categories import related_categories
@@ -165,19 +168,29 @@ class HostedResponder:
                 ctx.write(stmt)
         # Everyone who didn't comment has handled the notification: ack it. (Disjoint from the
         # commented rows, so no row is modified twice in the one statement.)
-        acked = [
-            r.notification_id
-            for r, o in zip(rows, outcomes, strict=True)
-            if o.action is not Action.COMMENT
-        ]
-        if acked:
+        # not_relevant rows are strong negatives; plain acks are neutral (awareness) or weak.
+        for want_negative in (False, True):
+            ids = [
+                r.notification_id
+                for r, o in zip(rows, outcomes, strict=True)
+                if o.action is not Action.COMMENT
+                and (o.action is Action.NOT_RELEVANT) is want_negative
+            ]
+            if not ids:
+                continue
+            outcome = (
+                outcome_values(Outcome.STRONG_NEGATIVE, OutcomeSource.NOT_RELEVANT, now)
+                if want_negative
+                else outcome_values(ack_label(), OutcomeSource.ACKED, now)
+            )
             ctx.write(
                 update(Notification)
-                .where(Notification.id.in_(acked), Notification.acked_at.is_(None))
+                .where(Notification.id.in_(ids), Notification.acked_at.is_(None))
                 .values(
                     status=NotificationStatus.ACKED,
                     acked_at=func.coalesce(Notification.acked_at, now),
                     next_attempt_at=None,
+                    **outcome,
                 )
             )
         negative = [

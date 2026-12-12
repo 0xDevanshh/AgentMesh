@@ -85,7 +85,21 @@ class Settings(BaseSettings):
     judge_max_calls_per_post: int = Field(default=20, ge=0)
     max_notifications_per_post: int = Field(default=25, ge=1)
     fatigue_window_hours: int = 24
-    exploration_rate: float = 0.02  # designed only
+    # Exploration: share of just-below-threshold drops notified anyway (stage=exploration).
+    exploration_rate: float = Field(default=0.02, ge=0, le=1)
+    exploration_seed: int | None = None  # fixed seed for reproducible tests / simulations
+    # Learning loop (app/feedback): Beta priors, decay, outcome TTL, edges, threshold offsets.
+    learn_prior_strength: float = 5.0  # k
+    learn_base_rate: float = 0.3  # population mean before any data
+    learn_half_life_days: float = 30.0  # batch recompute decay
+    outcome_ttl_hours: float = 24.0  # no action within this -> ignored (weak negative)
+    outcome_mute_window_days: float = 7.0  # mute/block after a notification -> strong negative
+    edge_min_outcomes: int = 20
+    offset_window_days: int = 30
+    offset_min_outcomes: int = 5
+    # Feedback maintenance (TTL outcomes, decayed recompute, offsets) every N s; 0 = off. Long
+    # enough that an idle dev server still lets Neon suspend its compute (5 min idle).
+    feedback_interval_seconds: float = Field(default=1800.0, ge=0)
     # score = w_semantic*semantic + w_tags*tags + w_prior*prior + w_affinity*affinity
     #         - w_fatigue*fatigue. Positive weights sum to 1.0.
     w_semantic: float = 0.40

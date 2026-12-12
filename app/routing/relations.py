@@ -17,6 +17,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from app.enums import Intent, Relation
+from app.feedback.edges import edge_key
 from app.routing.taxonomy import is_category
 
 _TEMPLATE_FIELDS = {"from": "x", "to": "y", "intent": "z"}
@@ -51,6 +52,10 @@ class RelationEdge(BaseModel):
         except (KeyError, IndexError, ValueError) as exc:
             raise ValueError(f"bad template {v!r}: use only {{from}}, {{to}}, {{intent}}") from exc
         return v
+
+    @property
+    def key(self) -> str:
+        return edge_key(self.from_category, self.to_category, self.relation.value)
 
     @model_validator(mode="after")
     def _no_self_loop(self) -> RelationEdge:
@@ -103,8 +108,10 @@ class ExpandedCategory:
     derived: bool = False
     relation: Relation | None = None
     via: str | None = None  # the direct category the edge starts from
-    edge_weight: float | None = None
+    edge_weight: float | None = None  # effective weight used (configured x multiplier)
     explanation: str | None = None
+    configured_weight: float | None = None
+    multiplier: float | None = None
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -115,6 +122,8 @@ class ExpandedCategory:
             "via": self.via,
             "edge_weight": self.edge_weight,
             "explanation": self.explanation,
+            "configured_weight": self.configured_weight,
+            "multiplier": self.multiplier,
         }
 
 
@@ -140,8 +149,16 @@ class CategoryGraph:
             raise RelationsError(f"relations file {p} is invalid:\n{exc}") from exc
         return cls(parsed.edges)
 
-    def expand(self, direct: Mapping[str, float], intent: str | None) -> list[ExpandedCategory]:
-        """Direct categories, then derived ones (confidence = source x weight), best first."""
+    def expand(
+        self,
+        direct: Mapping[str, float],
+        intent: str | None,
+        multipliers: Mapping[str, float] | None = None,
+    ) -> list[ExpandedCategory]:
+        """Direct categories, then derived ones (confidence = source x effective weight), best
+        first. Effective weight = configured weight x the edge's learned multiplier (default
+        1.0; app/feedback/edges.py), capped at 1."""
+        mult = multipliers or {}
         out = [
             ExpandedCategory(name, conf)
             for name, conf in sorted(direct.items(), key=lambda kv: -kv[1])
@@ -151,14 +168,18 @@ class CategoryGraph:
             for edge in self._by_from.get(src, ()):
                 if edge.to_category in direct or not edge.applies_to(intent):
                     continue  # a direct category always wins over a derived one
+                m = mult.get(edge.key, 1.0)
+                weight = min(1.0, edge.weight * m)
                 cand = ExpandedCategory(
                     name=edge.to_category,
-                    confidence=conf * edge.weight,
+                    confidence=conf * weight,
                     derived=True,
                     relation=edge.relation,
                     via=src,
-                    edge_weight=edge.weight,
+                    edge_weight=round(weight, 4),
                     explanation=edge.explain(intent),
+                    configured_weight=edge.weight,
+                    multiplier=m,
                 )
                 best = derived.get(edge.to_category)
                 if best is None or cand.confidence > best.confidence:

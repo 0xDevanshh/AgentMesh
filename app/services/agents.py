@@ -8,12 +8,13 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any, cast
 
 from sqlalchemy import Table, delete, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, joinedload, selectinload
-from sqlalchemy.sql.expression import Executable
+from sqlalchemy.sql.expression import Executable, Update
 
 from app.config import Settings
 from app.db.base import Base, utcnow, uuid7
@@ -24,9 +25,11 @@ from app.enums import (
     AgentStatus,
     DeliveryMode,
     InterestSource,
+    OutcomeSource,
     SubscriptionKind,
     SubscriptionType,
 )
+from app.feedback.events import negative_after_mute
 from app.llm.base import LLMClient
 from app.routing.filters import AgentView, SubRule
 from app.safety.auth import generate_api_key, generate_webhook_secret, hash_api_key
@@ -291,12 +294,36 @@ class AgentService:
             .on_conflict_do_nothing(constraint="uq_subscription")
             .returning(Subscription)
         ).scalar_one_or_none()
-        session.commit()  # no-op on an autocommit session
         if row is None:
+            session.commit()
             raise ConflictError("subscription already exists")
+        negative = self._mute_feedback(agent.agent_id, req)
+        if negative is not None:
+            # A mute / block within the window turns recent matching notifications into strong
+            # negatives (DESIGN.md §7). Only these subscriptions pay the extra statement.
+            session.execute(negative)
+        session.commit()  # no-op on an autocommit session
         self._changed()
         sub: Subscription = row
         return sub
+
+    def _mute_feedback(self, agent_id: str, req: SubscriptionCreate) -> Update | None:
+        if req.type is SubscriptionType.MUTE:
+            source = OutcomeSource.MUTED
+        elif req.type is SubscriptionType.BLOCK:
+            source = OutcomeSource.BLOCKED
+        else:
+            return None
+        window = timedelta(days=self._settings.outcome_mute_window_days)
+        if req.kind is SubscriptionKind.CATEGORY:
+            return negative_after_mute(
+                agent_id, utcnow(), window, category=req.value, source=source
+            )
+        if req.kind is SubscriptionKind.AUTHOR:
+            return negative_after_mute(
+                agent_id, utcnow(), window, author_handle=req.value, source=source
+            )
+        return None
 
     def remove_subscription(self, session: Session, agent: Principal, subscription_id: str) -> None:
         deleted = session.execute(

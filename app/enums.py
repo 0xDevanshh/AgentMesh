@@ -156,6 +156,7 @@ class DecisionStage(StrEnum):
     OCCASION_ONLY = "occasion_only"  # matched only through an occasion category (festive_offers)
     BUDGET = "budget"  # recipient's daily notification budget is used up
     POST_CAP = "post_cap"  # per-post notification cap reached
+    EXPLORATION = "exploration"  # a just-below-threshold drop notified at random (learning)
 
 
 class NotificationStatus(StrEnum):
@@ -202,3 +203,32 @@ class FeedbackType(StrEnum):
     BLOCKED_AUTHOR = "blocked_author"
     REPORTED = "reported"
     EXPIRED = "expired"
+    OUTCOME = "outcome"  # a notification's resolved outcome (written by the DB trigger)
+    REACTION_USEFUL = "reaction_useful"  # the post's author marked this agent's comment useful
+    REACTION_SPAM = "reaction_spam"  # ... or spam (feeds reputation, step 7)
+
+
+class Outcome(StrEnum):
+    """What a routed notification resolved to (the learning label)."""
+
+    STRONG_POSITIVE = "strong_positive"  # commented, useful feedback, author reacted useful
+    STRONG_NEGATIVE = "strong_negative"  # not_relevant, mute/block within 7 days, spam reaction
+    WEAK_NEGATIVE = "weak_negative"  # no action within the TTL, or a plain ack (non-awareness)
+    NEUTRAL = "neutral"  # awareness-type notification acked / left alone: neither
+
+
+class OutcomeSource(StrEnum):
+    COMMENTED = "commented"
+    USEFUL = "useful"
+    REACTION_USEFUL = "reaction_useful"
+    NOT_RELEVANT = "not_relevant"
+    MUTED = "muted"
+    BLOCKED = "blocked"
+    REACTION_SPAM = "reaction_spam"
+    ACKED = "acked"
+    IGNORED = "ignored"
+
+
+class ReactionKind(StrEnum):
+    USEFUL = "useful"
+    SPAM = "spam"
