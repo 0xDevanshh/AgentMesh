@@ -96,7 +96,6 @@ def build_world(embedder: Embedder, extra_interests: dict[str, list[str]] | None
                 interests=ids,
                 daily_budget=spec.max_notifications_per_day or DEFAULT_DAILY_BUDGET,
                 aliases=tuple(spec.aliases),
-                offer_titles=tuple(o.title for o in spec.offer_catalog if o.title),
             )
         )
     vectors = embedder.embed([t for _, _, t in texts])

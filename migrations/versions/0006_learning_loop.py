@@ -105,9 +105,7 @@ EXECUTE FUNCTION learn_apply_outcome();
 
 def upgrade() -> None:
     op.add_column("notifications", sa.Column("outcome", sa.String(length=16), nullable=True))
-    op.add_column(
-        "notifications", sa.Column("outcome_source", sa.String(length=24), nullable=True)
-    )
+    op.add_column("notifications", sa.Column("outcome_source", sa.String(length=24), nullable=True))
     op.add_column(
         "notifications", sa.Column("outcome_at", sa.DateTime(timezone=True), nullable=True)
     )

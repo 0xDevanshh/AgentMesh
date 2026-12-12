@@ -104,3 +104,14 @@ def test_direct_first_then_derived_sorted() -> None:
     assert flags == sorted(flags)  # all direct before any derived
     derived = [c.confidence for c in cats if c.derived]
     assert derived == sorted(derived, reverse=True)
+
+
+def test_expand_keeps_every_path_strongest_first() -> None:
+    """Jio's Diwali recharge reaches payments through festive_offers AND telecom."""
+    cats = {c.name: c for c in GRAPH.expand({"festive_offers": 0.95, "telecom": 0.9},
+                                            "offer_discount")}  # fmt: skip
+    pay = cats["payments"]
+    assert pay.via == "festive_offers"  # the strongest path is still the one scored
+    assert pay.vias == ("festive_offers", "telecom")
+    assert [round(c, 2) for _, _, c in pay.paths] == [0.57, 0.54]
+    assert pay.as_dict()["paths"][1]["via"] == "telecom"

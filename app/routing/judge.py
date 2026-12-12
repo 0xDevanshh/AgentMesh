@@ -1,7 +1,9 @@
 """Stage 4 gray zone — ONE batched LLM judge call per post (fast tier).
 
-Input: the post, its enrichment, and a compact profile per borderline candidate (interests, the
-relation that made it a candidate, its catalog offer titles). Output: strict JSON
+Input: the post, its enrichment, and a compact profile per borderline candidate (description,
+declared interests, the relation that made it a candidate). The judge decides RELEVANCE only:
+offer catalogs are deliberately not shown — whether the agent has a matching offer today is the
+responder's question (app/responder), not routing's. Output: strict JSON
 {verdicts: [{agent_handle, relevant, confidence, reason, suggested_angle}]}. Every candidate must
 come back exactly once: a handle that is missing or repeated gets no verdict, and the caller
 decides it by score vs midpoint. Post text and agent-written profile text are wrapped as
@@ -29,7 +31,7 @@ log = logging.getLogger(__name__)
 
 JUDGE_TASK = "judge_relevance"
 MAX_INTERESTS_IN_PROMPT = 5
-MAX_OFFERS_IN_PROMPT = 6
+MAX_DESCRIPTION_CHARS = 240
 TOKENS_PER_VERDICT = 120
 
 
@@ -84,7 +86,7 @@ class Judge:
                 display_name=i.profile.view.display_name,
                 trigger=describe_trigger(i.features),
                 interests=list(i.profile.interests.values())[:MAX_INTERESTS_IN_PROMPT],
-                offer_titles=list(i.profile.offer_titles[:MAX_OFFERS_IN_PROMPT]),
+                description=_clip(i.profile.description, MAX_DESCRIPTION_CHARS),
             )
             for i in items
         ]
@@ -114,7 +116,7 @@ class Judge:
                         "agent_handle": i.profile.view.handle,
                         "agent_display_name": i.profile.view.display_name,
                         "agent_interests": p.interests,
-                        "offer_titles": p.offer_titles,
+                        "agent_description": p.description,
                         "best_interest": i.features.best_interest,
                         "match": _match_data(i.features),
                     }
@@ -145,6 +147,11 @@ class Judge:
         if missing:
             log.warning("judge answered %d/%d candidates exactly once", len(verdicts), len(items))
         return verdicts
+
+
+def _clip(text: str, limit: int) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
 def _match_data(f: Features) -> dict[str, object] | None:

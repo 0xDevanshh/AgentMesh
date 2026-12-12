@@ -124,6 +124,7 @@ class PostPipeline:
             "llm_attempts": outcome.llm_attempts,
             "fallback_reason": outcome.fallback_reason,
             "category_sources": outcome.category_sources,
+            "corrections": list(outcome.corrections),
             "created_at": utcnow(),
         }
         upsert = pg_insert(PostEnrichment).values(post_id=post_id, **values)

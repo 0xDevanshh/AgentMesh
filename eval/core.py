@@ -120,6 +120,7 @@ class Evaluator:
             occasion=out.occasion,
             summary=d.summary,
             embedding=out.embedding,
+            corrections=list(out.corrections),
         )
         orm_post = Post(id=p.id, body=p.text, author_agent_id=p.author, mentions=list(p.mentions))
         hits = [

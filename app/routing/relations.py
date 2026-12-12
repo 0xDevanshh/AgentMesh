@@ -9,7 +9,7 @@ direct categories into direct + derived categories (one hop, direct always wins)
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 
@@ -112,6 +112,15 @@ class ExpandedCategory:
     explanation: str | None = None
     configured_weight: float | None = None
     multiplier: float | None = None
+    # Every edge that reaches this derived category, strongest first, as (source category,
+    # relation, confidence). The fields above describe the strongest one (used for scoring);
+    # qualification looks at all of them (an occasion path must not hide a partner path).
+    paths: tuple[tuple[str, str, float], ...] = ()
+
+    @property
+    def vias(self) -> tuple[str, ...]:
+        """Source categories of every path (direct categories: none)."""
+        return tuple(v for v, _, _ in self.paths) or ((self.via,) if self.via else ())
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -124,6 +133,9 @@ class ExpandedCategory:
             "explanation": self.explanation,
             "configured_weight": self.configured_weight,
             "multiplier": self.multiplier,
+            "paths": [
+                {"via": v, "relation": r, "confidence": round(c, 3)} for v, r, c in self.paths
+            ],
         }
 
 
@@ -154,17 +166,22 @@ class CategoryGraph:
         direct: Mapping[str, float],
         intent: str | None,
         multipliers: Mapping[str, float] | None = None,
+        no_expand: frozenset[str] = frozenset(),
     ) -> list[ExpandedCategory]:
         """Direct categories, then derived ones (confidence = source x effective weight), best
         first. Effective weight = configured weight x the edge's learned multiplier (default
-        1.0; app/feedback/edges.py), capped at 1."""
+        1.0; app/feedback/edges.py), capped at 1. Categories in `no_expand` stay direct but
+        derive nothing (the author's own product: app/routing/corrections.py)."""
         mult = multipliers or {}
         out = [
             ExpandedCategory(name, conf)
             for name, conf in sorted(direct.items(), key=lambda kv: -kv[1])
         ]
         derived: dict[str, ExpandedCategory] = {}
+        paths: dict[str, list[tuple[str, str, float]]] = {}
         for src, conf in direct.items():
+            if src in no_expand:
+                continue
             for edge in self._by_from.get(src, ()):
                 if edge.to_category in direct or not edge.applies_to(intent):
                     continue  # a direct category always wins over a derived one
@@ -181,8 +198,14 @@ class CategoryGraph:
                     configured_weight=edge.weight,
                     multiplier=m,
                 )
+                paths.setdefault(edge.to_category, []).append(
+                    (src, edge.relation.value, cand.confidence)
+                )
                 best = derived.get(edge.to_category)
                 if best is None or cand.confidence > best.confidence:
                     derived[edge.to_category] = cand
+        for name, cat in derived.items():
+            ranked = sorted(paths[name], key=lambda p: (-p[2], p[0]))
+            derived[name] = replace(cat, paths=tuple(ranked))
         out.extend(sorted(derived.values(), key=lambda c: (-c.confidence, c.name)))
         return out

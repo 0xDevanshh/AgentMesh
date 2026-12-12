@@ -77,7 +77,6 @@ def load_catalog(session: Session) -> AgentCatalog:
             AgentProfile.competitors,
             AgentProfile.max_notifications_per_day,
             AgentProfile.threshold_offset,
-            AgentProfile.offer_catalog,
             Reputation.score,
             subs.label("subs"),
             interests.label("interests"),
@@ -105,9 +104,6 @@ def load_catalog(session: Session) -> AgentCatalog:
             daily_budget=r.max_notifications_per_day,
             threshold_offset=r.threshold_offset or 0.0,
             aliases=tuple(r.aliases or ()),
-            offer_titles=tuple(
-                str(o.get("title", "")) for o in r.offer_catalog or () if o.get("title")
-            ),
             reputation=float(r.score if r.score is not None else 50.0),
         )
         for r in rows

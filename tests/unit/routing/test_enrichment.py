@@ -369,3 +369,30 @@ def test_author_context_is_not_applied_to_announcements() -> None:
         )
     )
     assert out.data.categories == [] and out.category_sources == {}
+
+
+def test_corrections_run_after_enrichment_and_are_recorded() -> None:
+    """The LLM tags payments from 'down payment'; the correction maps it to lending."""
+    llm = ScriptedLLM(
+        {
+            "categories": [
+                {"name": "automotive_2w", "confidence": 0.95},
+                {"name": "payments", "confidence": 0.85},
+            ],
+            "entities": [],
+            "intent": "offer_discount",
+            "summary": "Pulsar offer",
+        }
+    )
+    text = "Own a Pulsar with ₹9,999 down payment and EMI through partner banks"
+    out = enricher(llm).enrich(
+        make_input(
+            text,
+            author_handle="bajajauto",
+            author_display_name="Bajaj Auto",
+            author_categories=("automotive_2w",),
+        )
+    )
+    assert {c.name for c in out.data.categories} == {"automotive_2w", "lending"}
+    assert out.category_sources == {"automotive_2w": "llm", "lending": "correction"}
+    assert [c["kind"] for c in out.corrections] == ["down_payment"]

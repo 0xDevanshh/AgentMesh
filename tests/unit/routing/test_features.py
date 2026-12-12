@@ -112,3 +112,29 @@ def test_fatigue_is_recent_over_budget_clamped(recent: int, budget: int, fatigue
 def test_mention_flag() -> None:
     assert features(mentioned=True).mention == 1.0
     assert features().mention == 0.0
+
+
+def test_a_partner_path_qualifies_even_when_an_occasion_path_is_stronger() -> None:
+    """Jio's festive recharge: payment apps qualify through telecom -> payments, although the
+    festive_offers -> payments path is the stronger (scored) one."""
+    from app.config import Settings
+    from app.routing.features import tag_matches
+    from app.routing.relations import CategoryGraph
+    from tests.unit.routing.routing_fixtures import post, profile, view
+
+    graph = CategoryGraph.load(Settings(_env_file=None).relations_path)  # type: ignore[call-arg]
+    ctx = post(
+        author=view("jio", follows=("telecom",)),
+        text="Jio festive recharge: ₹299 plan with extra 10GB data this Diwali",
+        intent="offer_discount",
+        categories=tuple(graph.expand({"festive_offers": 0.95, "telecom": 0.9},
+                                      "offer_discount")),
+    )  # fmt: skip
+    (match,) = tag_matches(ctx, profile("phonepe", follows=("payments",)))
+    assert match.via == "festive_offers" and round(match.confidence, 2) == 0.57
+    assert match.qualifying_via == "telecom"
+    assert not match.occasion_only
+
+    only_festive = post(categories=tuple(graph.expand({"festive_offers": 0.95}, "offer_discount")))
+    (m2,) = tag_matches(only_festive, profile("phonepe", follows=("payments",)))
+    assert m2.occasion_only and m2.qualifying_via is None

@@ -26,8 +26,9 @@ from app.enums import PostType, SubscriptionKind
 from app.feedback.edges import EdgeConfig, multipliers
 from app.feedback.priors import Evidence
 from app.feedback.signals import StatsSignals, beta_config
-from app.llm.base import LLMTier
+from app.llm.base import LLMError, LLMRequest, LLMTier, T
 from app.llm.factory import build_llm
+from app.llm.rate_limit import estimate_tokens
 from app.routing.engine import EngineConfig, RoutingEngine
 from app.routing.enrichment import Enricher
 from app.routing.features import ColdStartSignals
@@ -81,11 +82,55 @@ def plan(ev: Evaluator, enricher: Enricher, llm: CachingLLM, posts: list[Any], w
           "cache next time.")  # fmt: skip
 
 
+class PlanLLM:
+    """Dry run: serves cached responses, refuses (and counts) every call that would hit Groq.
+
+    The refusal is an LLMError, so the funnel takes its normal fallback and the run continues:
+    the count of refused judge calls is exact (whether a post has a judge band does not depend on
+    any judge answer). Nothing is written."""
+
+    def __init__(self, inner: CachingLLM) -> None:
+        self._inner = inner
+        self.needed: list[tuple[str, int]] = []  # (task, estimated tokens)
+
+    @property
+    def provider(self) -> str:
+        return self._inner.provider
+
+    def model_for(self, tier: LLMTier) -> str:
+        return self._inner.model_for(tier)
+
+    def complete(self, request: LLMRequest[T]) -> T:
+        if self._inner.has(request):
+            return self._inner.complete(request)
+        chars = len(request.system) + len(request.user)
+        self.needed.append((request.task, estimate_tokens(chars, request.max_tokens or 1024)))
+        raise LLMError("plan only: not cached")
+
+
+def report_plan(needed: list[tuple[str, int]], ledger: list[Any]) -> None:
+    by_task: dict[str, list[int]] = {}
+    for task, est in needed:
+        by_task.setdefault(task, []).append(est)
+    upper = sum(est for _, est in needed)
+    past = [x for x in ledger if x.task == "judge_relevance" and not x.cached]
+    print(f"\nplan (exact call count, nothing sent): {len(needed)} uncached calls "
+          f"{ {t: len(v) for t, v in by_task.items()} }; upper-bound estimate {upper:,} tokens "
+          "(prompt chars / 4 + max output).")  # fmt: skip
+    if not past:
+        print("      (no measured judge calls in this process to calibrate a typical figure)")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     ap.add_argument("--mock", action="store_true", help="mock LLM (no key, no network)")
     ap.add_argument("--limit", type=int, default=0, help="only the first N posts (debugging)")
     ap.add_argument("--no-warm", action="store_true", help="skip the warm-start run")
+    ap.add_argument(
+        "--plan",
+        action="store_true",
+        help="dry run: count the uncached LLM calls exactly, send nothing",
+    )
     args = ap.parse_args()
     env = Settings()
     if not args.mock and (env.groq_api_key is None or not env.groq_api_key.get_secret_value()):
@@ -99,7 +144,8 @@ def main() -> None:
         "llm_rate_limit_max_wait_seconds": 180.0,  # wait out per-minute limits, never fall back
     })  # fmt: skip
     cache = HERE / ("cache" if not args.mock else ".cache_mock")
-    llm = CachingLLM(build_llm(settings), cache)
+    caching = CachingLLM(build_llm(settings), cache)
+    llm: Any = PlanLLM(caching) if args.plan else caching
     embedder = build_embedder(settings)
     world = build_world(embedder)
     graph = CategoryGraph.load(settings.relations_path)
@@ -114,29 +160,33 @@ def main() -> None:
         signals, offsets, edge_mult, note = warm_inputs(warm_path, settings)
         s5w, world_w = RoutingEngine(Judge(llm), signals, cfg), world.with_offsets(offsets)
     posts = load_dataset(HERE / "dataset.jsonl", world.handles)[: args.limit or None]
-    plan(ev, enricher, llm, posts, world, settings, warm)
+    v1 = {p.id: dict(p.labels) for p in load_dataset(HERE / "dataset_v1.jsonl", world.handles)}
+    plan(ev, enricher, caching, posts, world, settings, warm)
 
     rows: list[dict[str, Any]] = []
     t0 = time.monotonic()
     try:
         for n, p in enumerate(posts, 1):
-            llm.tag = f"{p.id}:enrich"
+            caching.tag = f"{p.id}:enrich"
             e = ev.enrich(p)
             ctx = ev.context(e, world)
             sims, ms1 = timed(ev.embedding_scores, e)
             s2set, ms2 = timed(ev.tag_matches, ctx, False)
             s3set, ms3 = timed(ev.tag_matches, ctx, True)
             r4 = ev.funnel(s4, ctx, world)
-            llm.tag = f"{p.id}:judge"
+            caching.tag = f"{p.id}:judge"
             r5 = ev.funnel(s5, ctx, world)
             row = record(p, e, ctx, sims, s2set, s3set, r4, r5, (ms1, ms2, ms3))
+            row["labels_v1"] = v1[p.id]
             if warm:
-                llm.tag = f"{p.id}:judge_warm"
+                caching.tag = f"{p.id}:judge_warm"
                 rw = ev.funnel(s5w, ev.context(e, world_w, edge_mult), world_w)
                 row["warm"] = funnel_row(rw, world.handles)
-            row["enrich_ms"] = sum(x.latency_ms for x in llm.ledger if x.tag == f"{p.id}:enrich")
+            row["enrich_ms"] = sum(
+                x.latency_ms for x in caching.ledger if x.tag == f"{p.id}:enrich"
+            )
             rows.append(row)
-            led = llm.ledger
+            led = caching.ledger
             fresh = [x for x in led if not x.cached]
             wait_s = sum(x.wait_ms for x in fresh) / 1000
             print(f"\r[{n}/{len(posts)}] {p.id}  calls made {len(fresh)}, cache hits "
@@ -147,6 +197,9 @@ def main() -> None:
               "resume from the cache.")  # fmt: skip
         sys.exit(2)
     print()
+    if args.plan:
+        report_plan(llm.needed, caching.ledger)
+        return
     out = {
         "provider": settings.llm_provider,
         "models": {"fast": llm.model_for(LLMTier.FAST)},
@@ -155,7 +208,7 @@ def main() -> None:
         "settings": {"notify": settings.notify_threshold, "drop": settings.drop_threshold,
                      "sim_floor": settings.sim_floor, "sim_ceil": settings.sim_ceil},
         "posts": rows,
-        "ledger": llm.ledger_dicts(),
+        "ledger": caching.ledger_dicts(),
     }  # fmt: skip
     name = "results.json" if not args.mock else "results_mock.json"
     (HERE / name).write_text(json.dumps(out, indent=1, ensure_ascii=False, default=str) + "\n")

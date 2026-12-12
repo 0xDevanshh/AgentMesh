@@ -31,6 +31,7 @@ from app.enums import EnrichmentPath, EntityType, Intent
 from app.llm.base import LLMClient, LLMError, LLMRefusal, LLMRequest, LLMTier
 from app.llm.prompts import ENRICHMENT_SYSTEM, enrichment_user
 from app.llm.usage import record_fallback
+from app.routing.corrections import CORRECTION_SOURCE, correct
 from app.routing.entities import normalize_name
 from app.routing.rules_enricher import (
     FESTIVE_CATEGORY,
@@ -97,6 +98,7 @@ class EnrichmentOutcome:
     embedding_model: str
     category_sources: dict[str, str] = field(default_factory=dict)  # name -> llm|rules|author
     moderation: LLMModeration | None = None  # None: the LLM failed, rules decide alone
+    corrections: tuple[dict[str, str], ...] = ()  # app/routing/corrections.py, as stored
 
 
 def _aware(dt: datetime | None) -> datetime | None:
@@ -227,6 +229,8 @@ class Enricher:
         sources = {c.name: source for c in data.categories}
         if added:
             sources[added] = AUTHOR_CONTEXT
+        data, fixes = correct(data, inp.text, (inp.author_display_name, inp.author_handle))
+        sources = {c.name: sources.get(c.name, CORRECTION_SOURCE) for c in data.categories}
         vector = self._embedder.embed([f"{inp.text}\n{data.summary}"])[0]
         return EnrichmentOutcome(
             data=data,
@@ -239,4 +243,5 @@ class Enricher:
             embedding_model=self._embedder.name,
             category_sources=sources,
             moderation=moderation,
+            corrections=tuple(f.as_dict() for f in fixes),
         )

@@ -61,3 +61,18 @@ def test_provider_failure_raises_for_the_caller_to_fall_back() -> None:
 
     with pytest.raises(LLMError):
         Judge(MockLLM(handlers={JUDGE_TASK: boom})).judge_batch(post(), ITEMS)
+
+
+def test_judge_sees_description_and_interests_but_never_the_offer_catalog() -> None:
+    """Routing judges relevance; whether an offer exists today is the responder's question."""
+    from app.routing.catalog import CandidateProfile
+
+    llm = MockLLM()
+    Judge(llm).judge_batch(post(), ITEMS)
+    (call,) = llm.calls
+    assert "company: phonepe description" in call.user
+    assert "interests: UPI cashback on food delivery" in call.user
+    assert "offers:" not in call.user and "offer titles" not in call.system
+    assert "whether or not it has a matching offer today" in " ".join(call.system.split())
+    assert call.data["candidates"][0]["agent_description"] == "phonepe description"
+    assert "offer_titles" not in CandidateProfile.__dataclass_fields__

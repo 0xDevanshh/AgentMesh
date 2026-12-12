@@ -75,6 +75,7 @@ from app.feedback.priors import Evidence
 from app.feedback.signals import ALL_AUTHORS, StatsSignals, beta_config
 from app.routing.catalog import AgentCatalog
 from app.routing.context import PostContext
+from app.routing.corrections import author_owned_categories
 from app.routing.engine import CandidateData, RoutingEngine, RoutingResult
 from app.routing.filters import AgentView
 from app.routing.relations import CategoryGraph
@@ -423,7 +424,14 @@ def build_post_context(
         now=now,
         summary=enrichment.summary,
         intent=enrichment.intent,
-        categories=tuple(graph.expand(direct, enrichment.intent, edge_multipliers)),
+        categories=tuple(
+            graph.expand(
+                direct,
+                enrichment.intent,
+                edge_multipliers,
+                no_expand=author_owned_categories(enrichment.corrections),
+            )
+        ),
         entity_names=tuple(dict.fromkeys(str(e["name"]).lower() for e in entities)),
         named_agents={
             str(e["resolved_agent_id"]): str(e["name"])

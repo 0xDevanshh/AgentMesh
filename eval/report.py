@@ -12,6 +12,17 @@ from pathlib import Path
 from typing import Any
 
 from eval.metrics import Tally, best_threshold, percentile, tally
+from eval.throughput import colocated_lines
+from eval.versions import (
+    V1,
+    V2,
+    VERSION_NAMES,
+    before_after,
+    has_v1,
+    label_changes,
+    relabel,
+    strategy_rows,
+)
 
 NOTES_START, NOTES_END = "<!-- notes:start -->", "<!-- notes:end -->"
 STRATEGIES = [
@@ -33,7 +44,9 @@ def _usage(ledger: list[dict[str, Any]], phases: tuple[str, ...], n_posts: int) 
     }
 
 
-def compute(res: dict[str, Any]) -> dict[str, Any]:
+def compute(res: dict[str, Any], key: str = V2) -> dict[str, Any]:
+    """Strategy metrics scored against label set `key` (v2 = `labels`, v1 = `labels_v1`)."""
+    res = relabel(res, key)
     posts = res["posts"]
     n = len(posts)
     t1, tal1 = best_threshold([(p["labels"], p["s1"]["scores"]) for p in posts])
@@ -114,7 +127,7 @@ def _one_line(text: str | None, limit: int = 220) -> str:
 
 
 def render(res: dict[str, Any], m: dict[str, Any], bench: dict[str, Any] | None,
-           notes: str) -> str:  # fmt: skip
+           notes: str, before: dict[str, Any] | None = None) -> str:  # fmt: skip
     posts, st = res["posts"], m["strategies"]
     lines = [
         "# Routing evaluation results",
@@ -127,19 +140,29 @@ def render(res: dict[str, Any], m: dict[str, Any], bench: dict[str, Any] | None,
         "",
         "## Strategies (cold start)",
         "",
-        "| Strategy | Precision | Recall | F1 | Spam rate | Notif./post | LLM calls/post "
-        "| Tokens/post | Cost/post | p50 / p95 ms (excl. LLM) |",
-        "|---|---|---|---|---|---|---|---|---|---|",
     ]
-    for s in st.values():
-        lines.append(
-            f"| {s['name']} | {s['precision']:.1%} | {s['recall']:.1%} | {s['f1']:.3f} "
-            f"| {s['spam_rate']:.1%} | {s['notifications_per_post']:.2f} | {s['calls']:.2f} "
-            f"| {s['tokens']:.0f} | ${s['cost']:.5f} | {s['p50_ms']:.2f} / {s['p95_ms']:.2f} |"
-        )
+    versions = [(V1, compute(res, V1))] if has_v1(res) else []
+    for key, mv in [*versions, (V2, m)]:
+        lines += [f"### Labels {VERSION_NAMES[key]}", "", *strategy_rows(mv["strategies"]), ""]
+    changes = label_changes(posts)
+    if versions:
+        lines += [
+            "**v2 was revised after reviewing the label disputes from the first Groq run**, so v1 "
+            "is the pre-registered result. v1 -> v2 changed one rule, in both directions: a card "
+            "issuer on a UPI / payment-app cashback offer, and a payment app on a card-issuer "
+            "offer, are `ok` instead of `must_not` (RuPay credit cards run on UPI; see "
+            f'`eval/LABELING.md`, "v2 revisions"). {len(changes)} labels changed, all '
+            "`must_not` -> `ok`, so recall, stage recall and the misses are the same under both "
+            "sets; only precision, spam rate and false positives move. The sections below use v2.",
+            "",
+            "| Post | Author | Agent | v1 | v2 |",
+            "|---|---|---|---|---|",
+            *changes,
+            "",
+        ]
     lines += [
-        "",
-        f"Strategy 1's threshold ({m['threshold_s1']:.2f} on the calibrated similarity) is the "
+        f"Strategy 1's threshold ({m['threshold_s1']:.2f} on the calibrated similarity, v2 "
+        "labels) is the "
         "best F1 found by sweeping this very dataset: an optimistic baseline by construction. "
         "It embeds the post text only and makes no LLM call. Strategies 2-5 share one "
         "enrichment call per post. Latency is in-process routing time (no LLM, no database: "
@@ -186,6 +209,16 @@ def render(res: dict[str, Any], m: dict[str, Any], bench: dict[str, Any] | None,
         if changed:
             lines += ["", "Decisions that changed (+ notified only when warm, - only when cold): "
                       + ", ".join(changed) + "."]  # fmt: skip
+    lines += [
+        "",
+        "## Before / after: the graph-expansion and judge-rubric fixes",
+        "",
+        "Before = the previous complete run (`eval/results_before.json`: strongest expansion path "
+        "only, judge shown offer titles); after = this run. Both re-scored on the same labels; "
+        "enrichment is the same cached Groq output.",
+        "",
+        *before_after(before, res, compute),
+    ]
     misses, fps = failures(posts)
     lines += [
         "",
@@ -263,6 +296,7 @@ def _bench_lines(bench: dict[str, Any] | None, posts: list[dict[str, Any]]) -> l
                        f"{r['p95_ms']:.0f} | {jobs.get('route_post', 0)} | "
                        f"{r['route_db_ms_p50']:.0f} | {r['route_in_process_ms_p50']:.0f} | "
                        f"{jobs.get('deliver_notifications', 0)} |")  # fmt: skip
+        out += colocated_lines(bench)
     enrich = _enrich_ms(posts)
     out += [
         "",
@@ -306,7 +340,9 @@ def write_report(res: dict[str, Any], here: Path, *, mock: bool) -> str:
             notes = old.split(NOTES_START, 1)[1].split(NOTES_END, 1)[0]
     bench_path = here / "bench_results.json"
     bench = json.loads(bench_path.read_text()) if bench_path.exists() else None
-    path.write_text(render(res, m, bench, notes))
+    before_path = here / "results_before.json"
+    before = json.loads(before_path.read_text()) if before_path.exists() and not mock else None
+    path.write_text(render(res, m, bench, notes, before))
     rows = [f"{s['name'][:44]:<44} P {s['precision']:.1%}  R {s['recall']:.1%}  "
             f"F1 {s['f1']:.3f}  spam {s['spam_rate']:.1%}  {s['notifications_per_post']:.2f}/post"
             for s in m["strategies"].values()]  # fmt: skip

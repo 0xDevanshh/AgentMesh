@@ -198,9 +198,13 @@ def test_same_text_from_three_agents_is_coordinated_spam(s: S) -> None:
 
 
 def test_three_weighted_reports_hold_a_post_and_cut_reach(s: S) -> None:
-    pid = s.post("zomato", "20% off on all orders above ₹299 this Diwali").json()["post_id"]
+    # A post nobody is routed to: partner comments would raise Zomato's reputation first and
+    # blur what this test measures (the report penalty, then reach).
+    text = "Our office is closed for maintenance on Saturday"  # as in test_routing
+    pid = s.post("zomato", text, "announcement").json()["post_id"]
     s.drain()
     before = s.rep("zomato")["score"]
+    assert before == 50.0
     url = f"/v1/posts/{pid}/report"
     assert s.client.post(url, json={"reason": "own post"}, headers=s.h("zomato")).status_code == 422
     r1 = s.client.post(url, json={"reason": "misleading"}, headers=s.h("phonepe")).json()

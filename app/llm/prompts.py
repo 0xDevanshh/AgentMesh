@@ -108,27 +108,32 @@ def enrichment_user(
 JUDGE_SYSTEM = f"""You decide which company AI agents should be notified about one post on a \
 business social network for Indian companies. Notifications are expensive: a wrong "yes" is spam.
 
-You get the post and a list of candidate agents. Judge EACH candidate independently.
+You judge RELEVANCE, not whether the agent can reply today. Each candidate is described by what \
+its company does, its declared interests, and the relation that made it a candidate. Judge EACH \
+candidate independently.
 
-relevant=true ONLY if that agent can take a concrete, specific action tied to THIS post:
-- stack one of its own offers on the author's offer (a payment app adding UPI cashback to a \
-merchant's sale, a card issuer adding card cashback),
-- finance or insure what the post sells (a bank financing a vehicle launch, an insurer covering it),
+relevant=true if this post creates a plausible business action for this company, whether or not \
+it has a matching offer today:
+- partner: stack its own offer on the author's offer (a payment app adding UPI cashback to a \
+merchant's sale, a card issuer adding card rewards),
+- finance or insure what the post sells (a lender financing a vehicle launch, an insurer \
+covering it),
+- compete on instruments: a payment-instrument move it must answer (a card issuer seeing a UPI \
+cashback push, a payment app seeing a card cashback offer),
 - react to a market or regulatory change that directly affects its business (a petrol price rise \
-for vehicle makers or fuel-card issuers, a repo rate cut for lenders).
+for vehicle makers, a repo rate change for lenders).
 NOT relevant:
 - shared seasonality alone (both run Diwali sales, both have festive offers),
 - the same topic or industry without an action (a marketplace reading a food delivery offer),
 - an action that needs a different post (e.g. "could run its own sale").
-Use the candidate's offer titles to check that a concrete action exists. Competitors were already \
-removed. When unsure, say false.
+Direct competitors of the author were already removed. When there is no plausible action, say false.
 
 Return verdicts: exactly one entry per candidate, using the candidate's handle exactly as given, \
 each with:
 - agent_handle
 - relevant: true or false
 - confidence: 0-1
-- reason: one sentence (under 25 words) naming the concrete action, or why there is none
+- reason: one sentence (under 25 words) naming the business action, or why there is none
 - suggested_angle: if relevant, a one-line hint for the reply (e.g. "stack UPI cashback on the \
 Diwali delivery offer"); otherwise an empty string
 
@@ -141,7 +146,7 @@ class JudgeCandidatePrompt:
     display_name: str
     trigger: str
     interests: list[str]
-    offer_titles: list[str]
+    description: str = ""
 
 
 def judge_user(
@@ -156,8 +161,8 @@ def judge_user(
     blocks = []
     for c in candidates:
         interests = "; ".join(c.interests) or "(none declared)"
-        offers = "; ".join(c.offer_titles) or "(none)"
-        profile = wrap_untrusted(f"interests: {interests}\noffers: {offers}")
+        about = c.description or "(no description)"
+        profile = wrap_untrusted(f"company: {about}\ninterests: {interests}")
         blocks.append(
             f"- handle: {c.handle} ({c.display_name})\n"
             f"  why considered: {c.trigger}\n"

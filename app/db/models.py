@@ -224,6 +224,11 @@ class PostEnrichment(Base):
     category_sources: Mapped[dict[str, str]] = mapped_column(
         JSONB, default=dict, server_default=text("'{}'::jsonb")
     )
+    # deterministic post-enrichment corrections (app/routing/corrections.py):
+    # [{kind: down_payment | author_owned, category, detail}]
+    corrections: Mapped[list[dict[str, str]]] = mapped_column(
+        JSONB, default=list, server_default=text("'[]'::jsonb")
+    )
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
 
     post: Mapped[Post] = relationship(back_populates="enrichment")

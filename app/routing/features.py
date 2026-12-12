@@ -79,6 +79,15 @@ class TagMatch:
     explanation: str | None = None
     edge_configured_weight: float | None = None
     edge_multiplier: float | None = None
+    # Source categories of every graph path to this category (derived matches; all paths, not
+    # only the strongest one that the fields above describe).
+    vias: tuple[str, ...] = ()
+
+    @property
+    def qualifying_via(self) -> str | None:
+        """The strongest path that does not start from an occasion (None: none does)."""
+        return next((v for v in self.vias or (self.via or "",) if v and not is_occasion(v)),
+                    None)  # fmt: skip
 
     @property
     def edge_key(self) -> str | None:
@@ -97,7 +106,11 @@ class TagMatch:
         Such a match may add to the score but can't qualify the agent on its own."""
         if self.kind != "category":
             return False
-        return is_occasion(self.value) or (self.derived and is_occasion(self.via or ""))
+        if is_occasion(self.value):
+            return True
+        # Derived: occasion-only when EVERY path to it starts from an occasion. Jio's Diwali
+        # recharge reaches payments through festive_offers (stronger) AND telecom: it qualifies.
+        return self.derived and self.qualifying_via is None
 
 
 @dataclass(frozen=True)
@@ -126,7 +139,11 @@ class Features:
     def breakdown(self) -> dict[str, Any]:
         d = asdict(self)
         if self.tag_match:
-            d["tag_match"] = {**asdict(self.tag_match), "edge_key": self.tag_match.edge_key}
+            d["tag_match"] = {
+                **asdict(self.tag_match),
+                "edge_key": self.tag_match.edge_key,
+                "qualifying_via": self.tag_match.qualifying_via,
+            }
         else:
             d["tag_match"] = None
         return d
@@ -155,6 +172,7 @@ def tag_matches(post: PostContext, profile: CandidateProfile) -> list[TagMatch]:
                     explanation=c.explanation,
                     edge_configured_weight=c.configured_weight,
                     edge_multiplier=c.multiplier,
+                    vias=c.vias if c.derived else (),
                 )
             )
     entities = profile.follows(SubscriptionKind.ENTITY)
