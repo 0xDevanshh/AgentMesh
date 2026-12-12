@@ -44,6 +44,7 @@ def build_reason(
     drop_threshold: float,
     verdict: JudgeVerdict | None = None,
     max_per_post: int = 0,
+    explore_score: float | None = None,
 ) -> str:
     lead = match_lead(features.tag_match, author_handle)
     tail = interest_clause(features)
@@ -55,9 +56,15 @@ def build_reason(
             f"{features.daily_budget}). Would have been: {lead}."
         )
     elif stage is DecisionStage.EXPLORATION:
+        sampled = (
+            f", but a draw from its uncertain relevance prior scored {explore_score:.2f}"
+            if explore_score is not None
+            else ""
+        )
         text = (
-            f"Exploration: score {score:.2f} is just below the notify threshold "
-            f"{notify_threshold:.2f}; sent to learn whether this match is relevant. {lead}.{tail}"
+            f"Exploration: score {score:.2f} is below the notify threshold "
+            f"{notify_threshold:.2f}{sampled}; sent to learn whether this match is relevant. "
+            f"{lead}.{tail}"
         )
     elif stage is DecisionStage.POST_CAP:
         text = f"Dropped: per-post cap of {max_per_post} notifications reached. {lead}.{tail}"

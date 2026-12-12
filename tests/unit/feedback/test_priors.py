@@ -1,6 +1,9 @@
-"""Beta engagement prior: cold start is exactly 0, centering, direction and size of updates."""
+"""Beta relevance prior: cold start is exactly 0, centering, direction and size of updates."""
 
 from __future__ import annotations
+
+import random
+import statistics
 
 import pytest
 
@@ -13,6 +16,7 @@ from app.feedback.priors import (
     estimate_key,
     population_mean,
     posterior_mean,
+    sample_value,
 )
 
 CFG = BetaConfig()
@@ -61,3 +65,55 @@ def test_combine_weights_by_category_confidence() -> None:
     assert est is not None
     assert est.value == pytest.approx(0.9 * a.value + 0.1 * b.value, abs=1e-4)
     assert combine([], CFG) is None
+
+
+# ---------- weak negatives, the declared-interest floor ----------
+
+
+def test_weak_negatives_weigh_little() -> None:
+    est = estimate_key("c", Evidence(weak=10), Evidence(), CFG)  # 10 ignores, weight 0.1 each
+    assert -0.2 < est.value < 0  # one strong negative alone is about -0.29
+    assert est.weak == 10
+
+
+def test_floor_holds_under_fifty_ignores_for_a_declared_category() -> None:
+    fifty = Evidence(weak=50)
+    plain = estimate_key("c", fifty, Evidence(), CFG)
+    declared = estimate_key("c", fifty, Evidence(), CFG, declared=True)
+    assert plain.value < -0.3
+    assert declared.value == pytest.approx(CFG.floor) and declared.floor_applied
+
+
+def test_floor_does_not_stop_strong_negatives() -> None:
+    explicit = Evidence(beta=6, weak=50)  # 3 x not_relevant + 50 ignores
+    est = estimate_key("c", explicit, Evidence(), CFG, declared=True)
+    strong_only = estimate_key("c", Evidence(beta=6), Evidence(), CFG)
+    assert est.value == pytest.approx(strong_only.value) and est.value < CFG.floor
+    assert est.floor_applied  # weak negatives were ignored below the strong-only value
+
+
+def test_floor_never_touches_a_value_above_it() -> None:
+    est = estimate_key("c", Evidence(alpha=3, weak=5), Evidence(), CFG, declared=True)
+    assert est.value > 0 and not est.floor_applied
+
+
+# ---------- Thompson sampling ----------
+
+
+def _spread(own: Evidence, n: int = 1000, seed: int = 3) -> list[float]:
+    est = combine([estimate_key("c", own, Evidence(), CFG)], CFG)
+    assert est is not None
+    rng = random.Random(seed)
+    return [sample_value(est, rng, CFG) for _ in range(n)]
+
+
+def test_sampling_is_deterministic_with_a_fixed_seed() -> None:
+    assert _spread(Evidence(alpha=1)) == _spread(Evidence(alpha=1))
+    assert _spread(Evidence(alpha=1), seed=4) != _spread(Evidence(alpha=1))
+
+
+def test_uncertain_agents_spread_more_than_well_known_ones() -> None:
+    new, known = _spread(Evidence()), _spread(Evidence(alpha=30, beta=140))
+    assert statistics.pstdev(new) > 3 * statistics.pstdev(known)
+    # A cold-start draw clears +0.3 (enough to cross from the gray zone) far more often.
+    assert sum(v > 0.3 for v in new) > 10 * max(1, sum(v > 0.3 for v in known))

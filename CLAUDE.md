@@ -79,6 +79,9 @@ notified unless they hold a `competitive_intel` subscription (DESIGN.md §5, har
 - **Outcomes**: any code that changes what happened to a notification sets `notifications.outcome`
   via `app/feedback/events.outcome_values()` inside its existing statement; the trigger updates
   `learning_stats`. Never write `learning_stats` directly (the rebuild must stay equal to it).
+  The loop learns **relevance, not engagement**: only explicit feedback is strong negative; an
+  ack without a comment is neutral; ignoring is a weak negative (counted in `wn`, weighted in
+  Python).
   An `INSERT … FROM SELECT` into `notifications` must list `categories` / `awareness` explicitly:
   column defaults are lost when it becomes a CTE.
 - **Config** only via `app/config.py` (`Settings`, env vars prefixed as in `.env.example`). No `os.environ` reads elsewhere.

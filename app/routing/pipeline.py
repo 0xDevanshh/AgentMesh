@@ -64,8 +64,8 @@ from app.db.models import (
 from app.db.query_stats import track_queries
 from app.enums import Decision, EntityType, NotificationKind, NotificationStatus, RoutingStatus
 from app.feedback.edges import EdgeConfig, multipliers
-from app.feedback.priors import BetaConfig, Evidence
-from app.feedback.signals import ALL_AUTHORS, StatsSignals
+from app.feedback.priors import Evidence
+from app.feedback.signals import ALL_AUTHORS, StatsSignals, beta_config
 from app.routing.catalog import AgentCatalog
 from app.routing.context import PostContext
 from app.routing.engine import CandidateData, RoutingEngine, RoutingResult
@@ -161,6 +161,7 @@ class RoutingPipeline:
                 literal("").label("key"),
                 cast(func.count(), Float).label("alpha"),
                 literal(0.0, Float).label("beta"),
+                literal(0.0, Float).label("wn"),
             )
             .where(
                 Notification.agent_id.in_(ids),
@@ -171,7 +172,7 @@ class RoutingPipeline:
         )
         learned = select(
             LearningStats.kind, LearningStats.subject, LearningStats.key,
-            LearningStats.alpha, LearningStats.beta,
+            LearningStats.alpha, LearningStats.beta, LearningStats.wn,
         ).where(
             or_(
                 and_(
@@ -191,11 +192,11 @@ class RoutingPipeline:
         )  # fmt: skip
         recent: dict[str, int] = {}
         signals = StatsSignals(self._beta)
-        for kind, subject, key, alpha, beta in session.execute(union_all(fatigue, learned)):
+        for kind, subject, key, alpha, beta, wn in session.execute(union_all(fatigue, learned)):
             if kind == "fatigue":
                 recent[subject] = int(alpha)
             else:
-                signals.add(kind, subject, key, float(alpha), float(beta))
+                signals.add(kind, subject, key, float(alpha), float(beta), float(wn))
         return CandidateData(recent, signals)
 
     def _load(self, session: Session, post_id: str) -> _Loaded | None:
@@ -372,11 +373,6 @@ class RoutingPipeline:
 def learn_categories(ctx: PostContext) -> list[str]:
     """The post's direct, non-occasion categories: the keys its outcomes teach (priors)."""
     return list(dict.fromkeys(c.name for c in ctx.direct_categories if not is_occasion(c.name)))
-
-
-def beta_config(settings: Settings) -> BetaConfig:
-    return BetaConfig(prior_strength=settings.learn_prior_strength,
-                      base_rate=settings.learn_base_rate)  # fmt: skip
 
 
 def _notification_breakdown(

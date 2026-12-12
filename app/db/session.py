@@ -21,6 +21,7 @@ every round trip counts:
 from __future__ import annotations
 
 import logging
+import re
 import select as _select
 from typing import Any
 from urllib.parse import urlsplit
@@ -116,16 +117,33 @@ def create_db_engine(
     return engine
 
 
+_WRITE = re.compile(r"\b(INSERT|UPDATE|DELETE|MERGE|TRUNCATE|CREATE|ALTER|DROP)\b", re.I)
+
+
+def is_read_only(statement: object) -> bool:
+    """True only for statements that certainly write nothing (a SELECT with no data-modifying
+    CTE). Compiles the statement, so call it on the error path only."""
+    sql = str(statement)
+    return sql.lstrip().upper().startswith(("SELECT", "WITH")) and not _WRITE.search(sql)
+
+
 class RetryingSession(Session):
     """Session that retries once when the first statement of a transaction finds the pooled
     connection dead (dropped by the pooler, a network blip, a compute restart).
 
-    Only the first statement is retried, and only with nothing pending in the unit of work, so a
-    retry can never repeat or lose writes: nothing had been sent on this transaction yet.
+    Only the first statement is retried, and only with nothing pending in the unit of work. In a
+    transactional session that is always safe: the transaction never committed. On an AUTOCOMMIT
+    connection a write may have committed before the connection died (the result was lost in
+    flight), so there only read-only statements are retried; a write raises and the caller's
+    idempotency (keys, unique constraints, job retries) decides.
     """
 
     def _retryable(self) -> bool:
         return not self.in_transaction() and not (self.new or self.dirty or self.deleted)
+
+    def _autocommit(self) -> bool:
+        bind = self.get_bind()
+        return bool(bind.get_execution_options().get("isolation_level") == "AUTOCOMMIT")
 
     def execute(self, *args: Any, **kwargs: Any) -> Any:
         if not self._retryable():
@@ -134,6 +152,10 @@ class RetryingSession(Session):
             return super().execute(*args, **kwargs)
         except exc.DBAPIError as err:
             if not err.connection_invalidated:
+                raise
+            if self._autocommit() and not is_read_only(args[0] if args else ""):
+                log.warning("database connection was dropped during an autocommit write; "
+                            "not retrying (it may have committed)")  # fmt: skip
                 raise
             log.warning("database connection was dropped; retrying once on a new connection")
             self.rollback()

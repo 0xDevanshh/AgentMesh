@@ -7,6 +7,7 @@ filtered and dropped ones, comes back with features, score, decision, stage and 
 
 from __future__ import annotations
 
+import math
 import random
 import time
 from collections import Counter
@@ -17,6 +18,8 @@ from typing import Any
 from app.config import Settings
 from app.enums import Decision, DecisionStage
 from app.feedback.labels import is_awareness
+from app.feedback.priors import BetaConfig, sample_value
+from app.feedback.signals import beta_config
 from app.routing.angles import deterministic_angle
 from app.routing.candidates import (
     Candidate,
@@ -56,8 +59,11 @@ class EngineConfig:
     sim_ceil: float
     weights: Weights
     decision: DecisionConfig
-    exploration_rate: float = 0.0
+    exploration_rate: float = 0.0  # legacy coin flip (only when Thompson is off)
     exploration_seed: int | None = None
+    exploration_thompson: bool = False
+    declared_min_cosine: float = 1.1  # > 1 = only subscriptions count as declared
+    beta: BetaConfig = field(default_factory=BetaConfig)
 
     @classmethod
     def from_settings(cls, s: Settings) -> EngineConfig:
@@ -72,9 +78,14 @@ class EngineConfig:
                 drop_threshold=s.drop_threshold,
                 judge_max_calls=s.judge_max_calls_per_post,
                 max_per_post=s.max_notifications_per_post,
+                explore_max_per_post=s.exploration_max_per_post,
+                explore_below_drop=s.exploration_below_drop,
             ),
             exploration_rate=s.exploration_rate,
             exploration_seed=s.exploration_seed,
+            exploration_thompson=s.exploration_thompson,
+            declared_min_cosine=s.learn_declared_min_cosine,
+            beta=beta_config(s),
         )
 
 
@@ -123,7 +134,6 @@ class RoutingEngine:
         self._judge = judge
         self._signals = signals
         self.cfg = cfg
-        self._rng = random.Random(cfg.exploration_seed)
 
     def route(
         self,
@@ -203,6 +213,7 @@ class RoutingEngine:
                 signals=signals,
                 sim_floor=cfg.sim_floor,
                 sim_ceil=cfg.sim_ceil,
+                declared_min_cosine=cfg.declared_min_cosine,
             )
             scored.append(Scored(c, profile, f, score(f, cfg.weights)))
         t_feat = t()
@@ -285,22 +296,32 @@ class RoutingEngine:
         return RoutingResult(outcomes=outcomes, metrics=metrics)
 
     def _explore_fn(self, post: PostContext) -> ExploreFn | None:
-        """Eligible: a non-occasion category match, not a competitor of the author (blocked /
-        muted agents are filtered and over-budget ones dropped before this). Then a coin flip
-        with p = exploration_rate (seeded RNG: reproducible in tests and simulations)."""
-        rate = self.cfg.exploration_rate
-        if rate <= 0:
+        """Thompson exploration. Eligible: a non-occasion category match, not a competitor of
+        the author, daily budget not used (blocked / muted agents are already filtered). The
+        sampled score replaces the prior's posterior MEAN with a draw from its Beta posterior,
+        so agents with little evidence spread widely and well-known agents barely move.
+        The RNG is seeded per post (exploration_seed + post id): reproducible routing."""
+        cfg = self.cfg
+        if not cfg.exploration_thompson and cfg.exploration_rate <= 0:
             return None
+        rng = random.Random(f"{cfg.exploration_seed or 0}:{post.post_id}")
+        w_prior = cfg.weights.prior
 
-        def explore(s: Scored) -> bool:
-            m = s.features.tag_match
-            if m is None or m.kind != "category" or m.occasion_only or s.features.occasion_only:
-                return False
+        def explore(s: Scored) -> float | None:
+            f = s.features
+            m = f.tag_match
+            if m is None or m.kind != "category" or m.occasion_only or f.occasion_only:
+                return None
             if are_competitors(post.author, s.profile.view):
-                return False
-            if s.features.recent_notifications >= s.features.daily_budget:
-                return False
-            return self._rng.random() < rate
+                return None
+            if f.recent_notifications >= f.daily_budget:
+                return None
+            if not cfg.exploration_thompson:  # legacy coin flip: "crosses" with p = rate
+                return math.inf if rng.random() < cfg.exploration_rate else None
+            if f.prior_raw is None:
+                return None  # nothing to sample from
+            drawn = sample_value(f.prior_raw, rng, cfg.beta)
+            return s.total + w_prior * (drawn - f.prior)
 
         return explore
 
@@ -323,6 +344,7 @@ class RoutingEngine:
                 drop_threshold=drop_t,
                 verdict=s.verdict,
                 max_per_post=d.max_per_post,
+                explore_score=s.explore_score,
             )
         breakdown: dict[str, Any] = {
             "features": s.features.breakdown(),
@@ -332,6 +354,9 @@ class RoutingEngine:
                 "drop": drop_t,
                 "offset": s.profile.threshold_offset,
             },
+            "exploration": {"sampled_score": s.explore_score}
+            if s.explore_score is not None
+            else None,
             "judge": s.verdict.model_dump() if s.verdict else None,
             "judge_model": self._judge.model if s.verdict else None,
             "judge_error": s.judge_error,

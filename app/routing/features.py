@@ -36,8 +36,14 @@ def calibrate(cosine: float, floor: float, ceil: float) -> float:
 class LearnedSignals(Protocol):
     """Engagement-learned signals (feedback loop). None = no data for this agent."""
 
-    def prior(self, agent_id: str, categories: Sequence[tuple[str, float]]) -> Estimate | None:
-        """Engagement prior for a post with these (category, confidence) pairs."""
+    def prior(
+        self,
+        agent_id: str,
+        categories: Sequence[tuple[str, float]],
+        declared: frozenset[str] = frozenset(),
+    ) -> Estimate | None:
+        """Relevance prior for a post with these (category, confidence) pairs; `declared`
+        categories get the floor against weak negatives."""
         ...
 
     def affinity(self, agent_id: str, author_id: str) -> Estimate | None:
@@ -48,7 +54,12 @@ class LearnedSignals(Protocol):
 class ColdStartSignals:
     """No learned data yet: prior and affinity contribute exactly 0."""
 
-    def prior(self, agent_id: str, categories: Sequence[tuple[str, float]]) -> Estimate | None:
+    def prior(
+        self,
+        agent_id: str,
+        categories: Sequence[tuple[str, float]],
+        declared: frozenset[str] = frozenset(),
+    ) -> Estimate | None:
         return None
 
     def affinity(self, agent_id: str, author_id: str) -> Estimate | None:
@@ -107,6 +118,10 @@ class Features:
     mention: float
     # True when the agent matches the post ONLY through occasion categories (see TagMatch).
     occasion_only: bool = False
+    # Categories the agent declared (follows, or an interest matches closely): weak negatives
+    # can't take their prior below the floor. True when the floor changed the value.
+    declared_categories: tuple[str, ...] = ()
+    prior_floor_applied: bool = False
 
     def breakdown(self) -> dict[str, Any]:
         d = asdict(self)
@@ -165,11 +180,13 @@ def compute_features(
     signals: LearnedSignals,
     sim_floor: float,
     sim_ceil: float,
+    declared_min_cosine: float = 1.1,
 ) -> Features:
     matches = tag_matches(post, profile)
     match = max(matches, key=lambda m: m.strength, default=None)
     learn_cats = [(c.name, c.confidence) for c in post.direct_categories if not is_occasion(c.name)]
-    prior_raw = signals.prior(profile.agent_id, learn_cats)
+    declared = declared_categories(learn_cats, profile, hit, declared_min_cosine)
+    prior_raw = signals.prior(profile.agent_id, learn_cats, declared)
     affinity_raw = signals.affinity(profile.agent_id, post.author.agent_id)
     budget = max(1, profile.daily_budget)
     return Features(
@@ -188,4 +205,21 @@ def compute_features(
         daily_budget=budget,
         mention=1.0 if mentioned else 0.0,
         occasion_only=bool(matches) and all(m.occasion_only for m in matches),
+        declared_categories=tuple(sorted(declared)),
+        prior_floor_applied=bool(prior_raw and prior_raw.floor_applied),
     )
+
+
+def declared_categories(
+    learn_cats: Sequence[tuple[str, float]],
+    profile: CandidateProfile,
+    hit: OwnerHit | None,
+    min_cosine: float,
+) -> frozenset[str]:
+    """The post's learned categories the agent explicitly declared: it subscribes to the
+    category, or its best-matching interest is at least `min_cosine` similar to the post (then
+    every learned category of the post counts as declared)."""
+    names = {c for c, _ in learn_cats}
+    if hit is not None and hit.score >= min_cosine:
+        return frozenset(names)
+    return frozenset(names & set(profile.follows(SubscriptionKind.CATEGORY)))

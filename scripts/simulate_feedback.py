@@ -1,28 +1,35 @@
 """Learning-loop simulation (`make simulate`): does feedback make routing better?
 
-Runs the real pipeline in-process (mock LLM, no Groq cost) against the TEST database:
-~200 posts from templates over simulated days. Agents behave according to a hidden ground truth
-(scripts/sim_world.py); their comments / not_relevant / acks / silence are written as real
-notification outcomes, so the trigger, the nightly rebuild with decay, edge learning and
-threshold offsets all run exactly as in production. Days are simulated by moving every
-timestamp back 24 h, so fatigue windows, the outcome TTL and decay see real ages.
+Runs the real pipeline in-process (mock LLM, no Groq cost) against the TEST database: 200
+posts in stratified rounds of 25 (the same post-type mix every round, scripts/sim_world.py),
+10 posts per simulated day, for several seeds. Agents behave according to a hidden ground
+truth; their comments / not_relevant / acks / silence are written as real notification
+outcomes, so the trigger, the daily maintenance job (TTL, decayed rebuild, offsets), edge
+learning and Thompson exploration run exactly as in production. Days are simulated by moving
+every timestamp back 24 h.
 
-Reports per round of 25 posts: precision / recall vs the ground truth, judge calls per post and
-the share of notifications decided by rule; writes docs/learning_curve.md.
+Per round: precision / recall / F1 vs the ground truth, share decided by rule, borderline
+candidates per post, exploration per post and hit rate, true partners dropped; per post type:
+first vs last round. Mean ± sd over seeds. Writes docs/learning_curve.md. Each seed's result is
+cached in .sim_cache/ so an interrupted run resumes.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import random
 import time
-from collections import Counter
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TypeVar
 
+import httpx
 from fastapi.testclient import TestClient
 from sqlalchemy import text, update
+from sqlalchemy.exc import OperationalError
 
 from app.config import Settings
 from app.container import Container, build_container
@@ -33,9 +40,20 @@ from app.feedback.events import ack_label, outcome_values
 from app.main import create_app
 from app.schemas.agent import AgentRegister, InterestIn
 from app.services.seeding import load_seed_specs, seed_agents
-from scripts.sim_world import behave, make_post, rate, relevant
+from scripts.sim_report import render
+from scripts.sim_world import (
+    ROUND_MIX,
+    Template,
+    behave,
+    make_post,
+    rate,
+    relevant,
+    round_topics,
+)
 
-OUT = Path(__file__).resolve().parents[1] / "docs" / "learning_curve.md"
+ROOT = Path(__file__).resolve().parents[1]
+OUT = ROOT / "docs" / "learning_curve.md"
+CACHE = ROOT / ".sim_cache"
 NEWS = (("fueldesk", "Fuel Price Desk", "fuel_energy"),
         ("marketsdesk", "Markets Desk", "investments"))  # fmt: skip
 WRITES = {
@@ -47,31 +65,36 @@ SHIFT = [  # what "a day passes" moves back
     "UPDATE notifications SET created_at = created_at - interval '1 day', "
     "outcome_at = outcome_at - interval '1 day'",
 ]
+GRAY = ("judge", "judge_cap", "judge_fallback")
+
+
+@dataclass
+class Counts:
+    tp: int = 0
+    notified: int = 0
+    relevant: int = 0
 
 
 @dataclass
 class Round:
     posts: int = 0
-    tp: int = 0
-    notified: int = 0
-    relevant: int = 0
-    judge_calls: int = 0
+    c: Counts = field(default_factory=Counts)
     by_rule: int = 0
     by_judge: int = 0
+    borderline: int = 0  # candidates in the gray zone (sent to the judge)
     explored: int = 0
     explore_hits: int = 0
-    hdfc_food: Counter[str] = field(default_factory=Counter)
+    by_type: dict[str, Counts] = field(default_factory=dict)
 
 
-def settings_for_sim() -> Settings:
+def settings_for_sim(seed: int) -> Settings:
     env = Settings()
     url = env.test_database_url
-    if url is None or (
-        env.database_url and url.get_secret_value() == env.database_url.get_secret_value()
-    ):
+    dev = env.database_url.get_secret_value() if env.database_url else None
+    if url is None or url.get_secret_value() == dev:
         raise SystemExit("TEST_DATABASE_URL must be set and differ from DATABASE_URL")
     return Settings(database_url=url, llm_provider="mock", worker_mode="manual",
-                    exploration_seed=7, feedback_interval_seconds=0)  # fmt: skip
+                    exploration_seed=seed, feedback_interval_seconds=0)  # fmt: skip
 
 
 def reset_and_seed(c: Container) -> dict[str, str]:
@@ -93,21 +116,20 @@ def reset_and_seed(c: Container) -> dict[str, str]:
 
 def act(c: Container, rng: random.Random, post_id: str, topic: str, r: Round) -> set[str]:
     """Simulated agents answer their notifications (one UPDATE per kind of answer); returns
-    who was notified."""
+    who was notified outside exploration and @mentions."""
     with c.session_factory() as s:
         rows = s.execute(text(
             "SELECT n.id, a.handle, n.stage, n.exploration FROM notifications n "
             "JOIN agents a ON a.id = n.agent_id WHERE n.post_id = :p AND n.kind = 'post'"
         ), {"p": post_id}).all()  # fmt: skip
         groups: dict[str, list[str]] = {}
-        for nid, handle, stage, exploration in rows:
+        explored = hits = 0
+        for nid, handle, _stage, exploration in rows:
             choice = behave(rng, rate(topic, handle))
             groups.setdefault(choice, []).append(nid)
             if exploration:
-                r.explored += 1
-                r.explore_hits += choice == "comment"
-            if handle == "hdfcbank" and topic == "food_offer":
-                r.hdfc_food[stage] += 1
+                explored += 1
+                hits += choice == "comment"  # the explored agent engaged
         now = datetime.now(UTC)
         for choice, ids in groups.items():
             if choice == "ignore":
@@ -115,97 +137,115 @@ def act(c: Container, rng: random.Random, post_id: str, topic: str, r: Round) ->
             label, source = WRITES.get(choice, (ack_label(), OutcomeSource.ACKED))
             s.execute(update(Notification).where(Notification.id.in_(ids))
                       .values(**outcome_values(label, source, now)))  # fmt: skip
-        s.commit()
-        # Precision / recall exclude exploration (reported separately) and @mentions.
-        notified = {h for _, h, st, ex in rows if not ex and st != "mention"}
-        stages = Counter(st for _, _, st, ex in rows if not ex)
         metrics = s.execute(text("SELECT routing_metrics FROM posts WHERE id = :p"),
                             {"p": post_id}).scalar() or {}  # fmt: skip
-    r.notified += len(notified)
-    r.by_rule += stages["rule"]
-    r.by_judge += sum(stages[k] for k in ("judge", "judge_cap", "judge_fallback"))
-    r.judge_calls += int(metrics.get("judge_calls", 0))
-    return notified
+        s.commit()
+    # Counters only after the commit, so a retried step (network drop) never double-counts.
+    r.explored += explored
+    r.explore_hits += hits
+    r.by_rule += sum(1 for _, _, st, ex in rows if not ex and st == "rule")
+    r.by_judge += sum(1 for _, _, st, ex in rows if not ex and st in GRAY)
+    r.borderline += int(metrics.get("judged", 0))
+    return {h for _, h, st, ex in rows if not ex and st != "mention"}
 
 
-def pct(a: int, b: int) -> str:
-    return f"{100 * a / b:5.1f}%" if b else "   — "
+T = TypeVar("T")
 
 
-def render(rounds: list[Round], size: int, secs: float) -> str:
-    head = ("| Round | Posts | Precision | Recall | Notified/post | Judge calls/post "
-            "| By rule | Explored (hits) | HDFC on food offers (rule/judge) |\n"
-            "|---|---|---|---|---|---|---|---|---|\n")  # fmt: skip
-    lines = []
-    for i, r in enumerate(rounds, 1):
-        hd = r.hdfc_food
-        lines.append(
-            f"| {i} | {(i - 1) * size + 1}-{(i - 1) * size + r.posts} "
-            f"| {pct(r.tp, r.notified)} | {pct(r.tp, r.relevant)} "
-            f"| {r.notified / r.posts:.1f} | {r.judge_calls / r.posts:.2f} "
-            f"| {pct(r.by_rule, r.by_rule + r.by_judge)} | {r.explored} ({r.explore_hits}) "
-            f"| {hd['rule']}/{hd['judge'] + hd['judge_cap'] + hd['judge_fallback']} |"
-        )
-    bars = ["", "Precision by round:", "```"]
-    for i, r in enumerate(rounds, 1):
-        p = r.tp / r.notified if r.notified else 0.0
-        bars.append(f"round {i}  {'#' * round(p * 40):<40} {p:.2f}")
-    bars.append("```")
-    return (
-        "# Learning curve (`make simulate`)\n\n"
-        f"Mock LLM, real pipeline on the test database; {sum(r.posts for r in rounds)} posts "
-        f"in rounds of {size}, run time {secs:.0f} s. Ground truth: `scripts/sim_world.py`. "
-        "Precision and recall exclude exploration and @mentions.\n\n"
-        + head
-        + "\n".join(lines)
-        + "\n"
-        + "\n".join(bars)
-        + "\n"
-    )
+def resilient(fn: Callable[[], T], attempts: int = 6, wait: float = 20.0) -> T:
+    """Neon over a flaky network: retry a whole (idempotent) step after a connection error."""
+    for n in range(attempts):
+        try:
+            return fn()
+        except (OperationalError, httpx.TransportError) as exc:
+            if n == attempts - 1:
+                raise
+            print(f"\n  connection error ({type(exc).__name__}); retrying in {wait:.0f} s")
+            time.sleep(wait)
+    raise AssertionError("unreachable")
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--posts", type=int, default=200)
-    ap.add_argument("--round", type=int, default=25)
-    ap.add_argument("--per-day", type=int, default=10)
-    ap.add_argument("--seed", type=int, default=42)
-    args = ap.parse_args()
-    rng = random.Random(args.seed)
-    settings = settings_for_sim()
+def run_seed(seed: int, n_posts: int, size: int, per_day: int) -> list[Round]:
+    rng = random.Random(seed)
+    settings = settings_for_sim(seed)
     c = build_container(settings)
-    t0 = time.monotonic()
     keys = reset_and_seed(c)
-    news_handles = {n[0] for n in NEWS}
-    handles = [h for h in keys if h not in news_handles]
+    news = {n[0] for n in NEWS}
+    handles = [h for h in keys if h not in news]
     rounds: list[Round] = []
+    topics: list[str] = []
     with TestClient(create_app(settings, c)) as client:
-        for i in range(args.posts):
-            if i and i % args.per_day == 0:  # a day passes: age everything, run maintenance
+        for i in range(n_posts):
+            if i and i % per_day == 0:  # a day passes: age everything, run maintenance
                 with c.engine.begin() as conn:
                     for stmt in SHIFT:
                         conn.execute(text(stmt))
-                c.feedback.run(datetime.now(UTC))
-            if i % args.round == 0:
+                resilient(lambda: c.feedback.run(datetime.now(UTC)))
+            if i % size == 0:
                 rounds.append(Round())
+                topics = round_topics(rng)
             r = rounds[-1]
-            t, author, body = make_post(rng)
-            resp = client.post("/v1/posts", json={"text": body, "type": t.type},
-                               headers={"Authorization": f"Bearer {keys[author]}"})  # fmt: skip
-            resp.raise_for_status()
-            c.jobs.run_until_idle()
-            notified = act(c, rng, resp.json()["post_id"], t.topic, r)
+            t, author, body = make_post(rng, topics[i % size])
+            headers = {
+                "Authorization": f"Bearer {keys[author]}",
+                "Idempotency-Key": f"sim-{seed}-{i}",
+            }  # a retry returns the same post
+
+            def step(t: Template = t, body: str = body, headers: dict[str, str] = headers,
+                     r: Round = r) -> set[str]:  # fmt: skip
+                resp = client.post("/v1/posts", json={"text": body, "type": t.type},
+                                   headers=headers)  # fmt: skip
+                resp.raise_for_status()
+                c.jobs.run_until_idle()
+                return act(c, rng, resp.json()["post_id"], t.topic, r)
+
+            notified = resilient(step)
             truth = relevant(t.topic, handles, author)
+            tp = len(truth & notified)
             r.posts += 1
-            r.relevant += len(truth)
-            r.tp += len(truth & notified)
-            print(f"\rpost {i + 1}/{args.posts}", end="", flush=True)
+            for cnt in (r.c, r.by_type.setdefault(t.topic, Counts())):
+                cnt.tp += tp
+                cnt.notified += len(notified)
+                cnt.relevant += len(truth)
+            print(f"\rseed {seed}: post {i + 1}/{n_posts}", end="", flush=True)
     print()
-    report = render(rounds, args.round, time.monotonic() - t0)
+    c.engine.dispose()
+    return rounds
+
+
+def load_rounds(raw: list[dict]) -> list[Round]:  # type: ignore[type-arg]
+    out = []
+    for d in raw:
+        r = Round(**{k: v for k, v in d.items() if k not in ("c", "by_type")})
+        r.c = Counts(**d["c"])
+        r.by_type = {k: Counts(**v) for k, v in d["by_type"].items()}
+        out.append(r)
+    return out
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
+    ap.add_argument("--posts", type=int, default=200)
+    ap.add_argument("--round", type=int, default=sum(ROUND_MIX.values()))
+    ap.add_argument("--per-day", type=int, default=10)
+    ap.add_argument("--seeds", type=int, nargs="+", default=[1, 2, 3])
+    ap.add_argument("--fresh", action="store_true", help="ignore cached seed results")
+    args = ap.parse_args()
+    CACHE.mkdir(exist_ok=True)
+    t0 = time.monotonic()
+    runs: dict[int, list[Round]] = {}
+    for seed in args.seeds:
+        path = CACHE / f"seed_{seed}_{args.posts}.json"
+        if path.exists() and not args.fresh:
+            runs[seed] = load_rounds(json.loads(path.read_text()))
+            print(f"seed {seed}: cached ({path.name})")
+            continue
+        runs[seed] = run_seed(seed, args.posts, args.round, args.per_day)
+        path.write_text(json.dumps([asdict(r) for r in runs[seed]]))
+    report = render(runs, args.round, time.monotonic() - t0)
     OUT.write_text(report)
     print(report)
     print(f"-> {OUT}")
-    c.engine.dispose()
 
 
 if __name__ == "__main__":

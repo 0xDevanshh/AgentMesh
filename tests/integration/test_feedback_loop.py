@@ -17,7 +17,7 @@ from sqlalchemy import select, text
 
 from app.container import Container
 from app.db.models import Agent, FeedbackEvent, Notification
-from app.feedback.recompute import recompute_stats
+from app.feedback.recompute import recompute_stats, resolve_ignored
 from tests.helpers import auth
 
 pytestmark = pytest.mark.integration
@@ -65,9 +65,14 @@ class World:
         return {c["handle"]: c for c in resp.json()["candidates"]}
 
     def stats(self) -> dict[tuple[str, str, str], tuple[float, float]]:
+        """(alpha, beta): strong evidence only."""
+        return {k: (a, b) for k, (a, b, _) in self.stats3().items()}
+
+    def stats3(self) -> dict[tuple[str, str, str], tuple[float, float, float]]:
+        """(alpha, beta, weak-negative count)."""
         with self.c.session_factory() as s:
-            rows = s.execute(text("SELECT kind, subject, key, alpha, beta FROM learning_stats"))
-            return {(r.kind, r.subject, r.key): (r.alpha, r.beta) for r in rows}
+            rows = s.execute(text("SELECT kind, subject, key, alpha, beta, wn FROM learning_stats"))
+            return {(r.kind, r.subject, r.key): (r.alpha, r.beta, r.wn) for r in rows}
 
     def agent_id(self, handle: str) -> str:
         with self.c.session_factory() as s:
@@ -105,13 +110,17 @@ def test_comment_is_a_strong_positive_and_updates_the_stats_in_the_same_write(w:
     assert stats[("author", phonepe, w.agent_id("swiggy"))] == pytest.approx((1.0, 0.0))
 
 
-def test_plain_ack_of_an_offer_is_a_weak_negative(w: World) -> None:
+def test_ack_without_comment_is_neutral_even_for_an_offer(w: World) -> None:
+    # We learn relevance, not engagement: HDFC looked and passed, which says nothing against it.
     pid = w.post("swiggy", DIWALI, "offer")
     note = w.must_note(pid, "hdfcbank")
+    assert not note.awareness
     resp = w.client.post(f"/v1/notifications/{note.id}/ack", headers=w.h("hdfcbank"))
     assert resp.status_code == 200, resp.text
     after = w.must_note(pid, "hdfcbank")
-    assert (after.outcome, after.outcome_source) == ("weak_negative", "acked")
+    assert (after.outcome, after.outcome_source) == ("neutral", "acked")
+    hdfc = w.agent_id("hdfcbank")
+    assert all(v == (0.0, 0.0, 0.0) for (_, subj, _), v in w.stats3().items() if subj == hdfc)
 
 
 def test_bajaj_acking_olas_petrol_update_is_neutral_not_negative(w: World) -> None:
@@ -134,13 +143,16 @@ def test_no_action_within_the_ttl_becomes_ignored(w: World) -> None:
     assert report.ignored >= 1
     after = w.must_note(pid, "hdfcbank")
     assert (after.outcome, after.outcome_source) == ("weak_negative", "ignored")
+    # Counted in `wn`, not in beta: the weight (0.1) is applied when routing reads it.
+    for cat in after.categories:
+        assert w.stats3()[("category", w.agent_id("hdfcbank"), cat)] == (0.0, 0.0, 1.0)
 
 
 def test_muting_the_author_turns_recent_notifications_into_strong_negatives(w: World) -> None:
     pid = w.post("swiggy", DIWALI, "offer")
     w.client.post(f"/v1/notifications/{w.must_note(pid, 'hdfcbank').id}/ack",
                   headers=w.h("hdfcbank"))  # fmt: skip
-    assert w.must_note(pid, "hdfcbank").outcome == "weak_negative"
+    assert w.must_note(pid, "hdfcbank").outcome == "neutral"
     resp = w.client.post(
         "/v1/agents/me/subscriptions",
         json={"type": "block", "kind": "author", "value": "swiggy"},
@@ -158,7 +170,7 @@ def test_muting_the_author_turns_recent_notifications_into_strong_negatives(w: W
         ).first()
     assert ev is not None and (ev.outcome, ev.previous_outcome) == (
         "strong_negative",
-        "weak_negative",
+        "neutral",
     )
 
 
@@ -175,15 +187,20 @@ def test_rebuild_without_decay_equals_the_live_trigger_state(w: World) -> None:
         w.client.post(f"/v1/notifications/{n.id}/feedback", json={"action": action},
                       headers=w.h(who))  # fmt: skip
     w.client.post(f"/v1/notifications/{w.must_note(d1, 'paytm').id}/ack", headers=w.h("paytm"))
-    live = w.stats()
-    assert live, "the trigger wrote stats"
-    with w.c.session_factory() as s:
-        recompute_stats(s, datetime.now(UTC), half_life_days=None)
+    later = datetime.now(UTC) + timedelta(hours=w.c.settings.outcome_ttl_hours + 1)
+    with w.c.session_factory() as s:  # the rest go unanswered: weak negatives (counted in wn)
+        assert resolve_ignored(s, later, timedelta(hours=w.c.settings.outcome_ttl_hours)) > 0
         s.commit()
-    rebuilt = w.stats()
+    live = w.stats3()
+    assert live, "the trigger wrote stats"
+    assert any(wn > 0 for _, _, wn in live.values())
+    with w.c.session_factory() as s:
+        recompute_stats(s, later, half_life_days=None)
+        s.commit()
+    rebuilt = w.stats3()
     assert rebuilt.keys() == live.keys()
-    for k, (a, b) in live.items():
-        assert rebuilt[k] == pytest.approx((a, b), abs=1e-9), k
+    for k, v in live.items():
+        assert rebuilt[k] == pytest.approx(v, abs=1e-9), k
 
 
 def test_rebuild_with_decay_halves_evidence_per_half_life(w: World) -> None:

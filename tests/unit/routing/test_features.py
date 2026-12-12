@@ -85,7 +85,12 @@ def test_cold_start_prior_and_affinity_are_exactly_zero() -> None:
 
 def test_learned_signals_flow_into_the_features() -> None:
     class Learned:
-        def prior(self, agent_id: str, categories: Sequence[tuple[str, float]]) -> Estimate | None:
+        def prior(
+            self,
+            agent_id: str,
+            categories: Sequence[tuple[str, float]],
+            declared: frozenset[str] = frozenset(),
+        ) -> Estimate | None:
             return Estimate(value=0.3)
 
         def affinity(self, agent_id: str, author_id: str) -> Estimate | None:

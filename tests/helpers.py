@@ -48,6 +48,7 @@ def make_settings(**overrides: Any) -> Settings:
         "embedder": "hashing",
         "worker_mode": "manual",  # tests drain jobs explicitly: deterministic
         "exploration_rate": 0.0,  # random exploration only where a test asks for it
+        "exploration_thompson": False,  # post ids are random, so sampling would be too
     }
     base.update(overrides)
     if "database_url" not in base:

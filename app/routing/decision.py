@@ -5,9 +5,11 @@ Order: @mentions notify (stage=mention) -> a match only through occasion categor
 (rule); score <= drop threshold -> drop (rule) -> gray zone, best first: the first
 `judge_max_calls` candidates go to ONE batched judge call; the rest, any candidate the judge
 didn't answer exactly once, or all of them if the call fails, notify iff score >= midpoint ->
-exploration: a random `exploration_rate` of the remaining gray-zone / just-below-threshold drops
-(score in [drop, notify), eligibility decided by the caller) notify with stage=exploration ->
-per-post cap keeps the highest-scoring notifications.
+exploration (Thompson sampling): drops whose score is in [drop - explore_below_drop, notify)
+get a sampled score from the caller (prior drawn from its Beta posterior instead of its mean;
+None = not eligible); those whose sample crosses the notify threshold notify with
+stage=exploration, best margin first, at most `explore_max_per_post` -> per-post cap keeps the
+highest-scoring notifications.
 Per-agent `threshold_offset` shifts both thresholds for that agent.
 """
 
@@ -32,6 +34,8 @@ class DecisionConfig:
     drop_threshold: float
     judge_max_calls: int
     max_per_post: int
+    explore_max_per_post: int = 2
+    explore_below_drop: float = 0.10
 
     def thresholds(self, offset: float) -> tuple[float, float, float]:
         notify = self.notify_threshold + offset
@@ -49,6 +53,7 @@ class Scored:
     stage: DecisionStage | None = None
     verdict: JudgeVerdict | None = None
     judge_error: str | None = None
+    explore_score: float | None = None  # Thompson-sampled score that triggered exploration
 
     @property
     def total(self) -> float:
@@ -63,8 +68,8 @@ class Scored:
 JudgeBatchFn = Callable[[list[Scored]], Mapping[str, JudgeVerdict]]
 
 
-# Exploration eligibility + coin flip for one dropped candidate (None = no exploration).
-ExploreFn = Callable[["Scored"], bool]
+# Exploration: a sampled score for one dropped candidate (None = not eligible).
+ExploreFn = Callable[["Scored"], float | None]
 EXPLORABLE_STAGES = frozenset(
     {DecisionStage.RULE, DecisionStage.JUDGE, DecisionStage.JUDGE_CAP, DecisionStage.JUDGE_FALLBACK}
 )
@@ -135,18 +140,25 @@ def decide(
 
 
 def _explore(scored: list[Scored], cfg: DecisionConfig, explore: ExploreFn | None) -> int:
-    """Notify a random share of just-below-threshold drops (score in [drop, notify))."""
-    if explore is None:
+    """Thompson exploration of near-threshold drops: notify those whose sampled score crosses
+    the notify threshold, largest margin first, at most `explore_max_per_post`."""
+    if explore is None or cfg.explore_max_per_post <= 0:
         return 0
-    n = 0
+    crossed: list[tuple[float, Scored, float]] = []
     for s in scored:
         if s.decision is not Decision.DROP or s.stage not in EXPLORABLE_STAGES:
             continue
         notify_t, drop_t, _ = cfg.thresholds(s.profile.threshold_offset)
-        if drop_t <= s.total < notify_t and explore(s):
-            s.set(Decision.NOTIFY, DecisionStage.EXPLORATION)
-            n += 1
-    return n
+        if not drop_t - cfg.explore_below_drop <= s.total < notify_t:
+            continue
+        sampled = explore(s)
+        if sampled is not None and sampled >= notify_t:
+            crossed.append((sampled - notify_t, s, sampled))
+    crossed.sort(key=lambda x: -x[0])
+    for _, s, sampled in crossed[: cfg.explore_max_per_post]:
+        s.explore_score = round(sampled, 4)
+        s.set(Decision.NOTIFY, DecisionStage.EXPLORATION)
+    return min(len(crossed), cfg.explore_max_per_post)
 
 
 def _by_midpoint(s: Scored, cfg: DecisionConfig) -> Decision:

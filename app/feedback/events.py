@@ -18,7 +18,7 @@ from sqlalchemy.sql.expression import Update
 
 from app.db.models import Agent, Notification, Post
 from app.enums import NotificationKind, Outcome, OutcomeSource
-from app.feedback.labels import STRONG, UPGRADABLE
+from app.feedback.labels import STRONG, UPGRADABLE, ack_outcome
 
 
 def _label(outcome: Outcome | ColumnElement[Any]) -> ColumnElement[Any]:
@@ -56,11 +56,9 @@ def outcome_values(
 
 
 def ack_label() -> ColumnElement[Any]:
-    """A plain ack: neutral for awareness notifications, otherwise a weak negative."""
-    return case(
-        (Notification.awareness, literal(Outcome.NEUTRAL.value)),
-        else_=literal(Outcome.WEAK_NEGATIVE.value),
-    )
+    """A plain ack without a comment, any intent: neutral (labels.ack_outcome). The agent looked
+    and passed; that isn't evidence the post was irrelevant to it."""
+    return literal(ack_outcome().value)
 
 
 def resolve_ignored(now: datetime, ttl: timedelta) -> Update:

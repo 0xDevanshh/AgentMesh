@@ -8,9 +8,15 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from sqlalchemy import Engine, event, text
+from sqlalchemy import Engine, event, insert, select, text, update
 
-from app.db.session import create_db_engine, create_session_factory, socket_looks_dead
+from app.db.models import Post
+from app.db.session import (
+    create_db_engine,
+    create_session_factory,
+    is_read_only,
+    socket_looks_dead,
+)
 from tests.helpers import get_test_database_url
 
 
@@ -82,3 +88,14 @@ def test_no_retry_once_the_transaction_has_started(one_conn_engine: Engine) -> N
         raw.pgconn.finish()
         with pytest.raises(Exception, match=r"(?i)connection|closed"):
             s.execute(text("select 2"))  # mid-transaction: retrying could lose earlier work
+
+
+def test_only_pure_reads_count_as_read_only() -> None:
+    """A dropped autocommit connection may have committed a write: only these are retried."""
+    assert is_read_only(select(Post.id))
+    assert is_read_only(text("SELECT 1"))
+    assert not is_read_only(insert(Post).values(id="x"))
+    assert not is_read_only(text("UPDATE posts SET body = 'x'"))
+    # A SELECT wrapping a data-modifying CTE (the job completion statement) is a write.
+    cte = update(Post).values(body="x").returning(Post.id).cte("w")
+    assert not is_read_only(select(cte.c.id))

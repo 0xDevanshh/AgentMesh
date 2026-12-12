@@ -412,6 +412,8 @@ class LearningStats(Base):
     kind 'author'  : subject = agent id (or ''), key = author agent id (or '*').
     kind 'edge'    : subject = '', key = graph edge key (or '*'); alpha / beta = strong
                      positive / negative counts.
+    alpha / beta: strong evidence (+1 positive, +2 negative for priors / affinity); wn: count of
+    weak negatives (category rows).
     """
 
     __tablename__ = "learning_stats"
@@ -421,6 +423,9 @@ class LearningStats(Base):
     key: Mapped[str] = mapped_column(String(80), primary_key=True)
     alpha: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
     beta: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
+    # Weak-negative COUNT (ignored notifications), category rows only; weighted in Python by
+    # LEARN_WEAK_NEGATIVE_WEIGHT (migration 0007). alpha / beta hold strong evidence only.
+    wn: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
     n: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
 

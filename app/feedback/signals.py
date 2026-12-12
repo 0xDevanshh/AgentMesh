@@ -7,10 +7,20 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
+from app.config import Settings
 from app.feedback.affinity import author_affinity
 from app.feedback.priors import BetaConfig, Estimate, Evidence, category_prior
 
 ALL_AUTHORS = "*"
+
+
+def beta_config(settings: Settings) -> BetaConfig:
+    return BetaConfig(
+        prior_strength=settings.learn_prior_strength,
+        base_rate=settings.learn_base_rate,
+        weak_weight=settings.learn_weak_negative_weight,
+        floor=settings.learn_declared_floor,
+    )
 
 
 @dataclass
@@ -23,8 +33,9 @@ class StatsSignals:
     author: dict[tuple[str, str], Evidence] = field(default_factory=dict)  # (agent, author)
     author_total: Evidence = field(default_factory=Evidence)
 
-    def add(self, kind: str, subject: str, key: str, alpha: float, beta: float) -> None:
-        ev = Evidence(alpha, beta)
+    def add(self, kind: str, subject: str, key: str, alpha: float, beta: float,
+            weak: float = 0.0) -> None:  # fmt: skip
+        ev = Evidence(alpha, beta, weak)
         if kind == "category":
             if subject:
                 self.category[(subject, key)] = ev
@@ -36,8 +47,15 @@ class StatsSignals:
             elif key == ALL_AUTHORS:
                 self.author_total = ev
 
-    def prior(self, agent_id: str, categories: Sequence[tuple[str, float]]) -> Estimate | None:
-        return category_prior(agent_id, categories, self.category, self.category_totals, self.cfg)
+    def prior(
+        self,
+        agent_id: str,
+        categories: Sequence[tuple[str, float]],
+        declared: frozenset[str] = frozenset(),
+    ) -> Estimate | None:
+        return category_prior(
+            agent_id, categories, self.category, self.category_totals, self.cfg, declared
+        )
 
     def affinity(self, agent_id: str, author_id: str) -> Estimate | None:
         return author_affinity(agent_id, author_id, self.author, self.author_total, self.cfg)

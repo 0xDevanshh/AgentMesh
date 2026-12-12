@@ -166,9 +166,28 @@ def relevant(topic: str, handles: list[str], author: str) -> set[str]:
     return {h for h in handles if h != author and rate(topic, h) >= RELEVANT}
 
 
-def make_post(rng: random.Random) -> tuple[Template, str, str]:
-    """A random (template, author, text)."""
-    t = rng.choice(TEMPLATES)
+# Stratified rounds: every round of 25 posts has exactly this mix (order shuffled per round).
+ROUND_MIX: dict[str, int] = {
+    "food_offer": 4,
+    "ecommerce_sale": 4,
+    "travel_offer": 4,
+    "bike_launch": 4,
+    "fuel_price": 3,
+    "repo_rate": 3,
+    "notice": 3,
+}
+BY_TOPIC = {t.topic: t for t in TEMPLATES}
+
+
+def round_topics(rng: random.Random) -> list[str]:
+    topics = [t for t, n in ROUND_MIX.items() for _ in range(n)]
+    rng.shuffle(topics)
+    return topics
+
+
+def make_post(rng: random.Random, topic: str | None = None) -> tuple[Template, str, str]:
+    """A (template, author, text): random, or for the given topic."""
+    t = BY_TOPIC[topic] if topic else rng.choice(TEMPLATES)
     text = rng.choice(t.texts).format(
         n=rng.choice((3, 5, 10, 15, 20, 25)),
         amt=rng.choice((50, 75, 100, 150, 499, 999)),

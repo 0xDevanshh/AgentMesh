@@ -85,12 +85,21 @@ class Settings(BaseSettings):
     judge_max_calls_per_post: int = Field(default=20, ge=0)
     max_notifications_per_post: int = Field(default=25, ge=1)
     fatigue_window_hours: int = 24
-    # Exploration: share of just-below-threshold drops notified anyway (stage=exploration).
-    exploration_rate: float = Field(default=0.02, ge=0, le=1)
-    exploration_seed: int | None = None  # fixed seed for reproducible tests / simulations
+    # Exploration (stage=exploration). Thompson sampling: near-threshold drops are re-scored
+    # with the prior drawn from its Beta posterior; notify if the sample crosses the threshold.
+    exploration_thompson: bool = True
+    exploration_max_per_post: int = Field(default=2, ge=0)
+    exploration_below_drop: float = Field(default=0.10, ge=0)  # band below the drop threshold
+    # Legacy fixed-rate coin flip (fallback when Thompson is off); 0 = off.
+    exploration_rate: float = Field(default=0.0, ge=0, le=1)
+    exploration_seed: int | None = None  # mixed with the post id: reproducible per post
     # Learning loop (app/feedback): Beta priors, decay, outcome TTL, edges, threshold offsets.
     learn_prior_strength: float = 5.0  # k
     learn_base_rate: float = 0.3  # population mean before any data
+    learn_weak_negative_weight: float = Field(default=0.1, ge=0)  # beta per ignored notification
+    learn_declared_floor: float = Field(default=-0.03, le=0)  # prior floor vs weak negatives
+    # An interest this similar (raw cosine) to the post makes its categories "declared".
+    learn_declared_min_cosine: float = 0.35
     learn_half_life_days: float = 30.0  # batch recompute decay
     outcome_ttl_hours: float = 24.0  # no action within this -> ignored (weak negative)
     outcome_mute_window_days: float = 7.0  # mute/block after a notification -> strong negative

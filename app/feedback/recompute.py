@@ -52,21 +52,25 @@ WITH resolved AS (
 ), parts AS (
   SELECT 'category' AS kind, r.agent_id AS subject, c AS key,
          learn_w('prior_a', r.outcome) * r.f AS alpha,
-         learn_w('prior_b', r.outcome) * r.f AS beta, r.f AS n
+         learn_w('prior_b', r.outcome) * r.f AS beta,
+         learn_w('prior_w', r.outcome) * r.f AS wn, r.f AS n
     FROM resolved r, unnest(r.categories) AS c
   UNION ALL SELECT 'category', '', c, learn_w('prior_a', r.outcome) * r.f,
-         learn_w('prior_b', r.outcome) * r.f, r.f FROM resolved r, unnest(r.categories) AS c
+         learn_w('prior_b', r.outcome) * r.f, learn_w('prior_w', r.outcome) * r.f, r.f
+    FROM resolved r, unnest(r.categories) AS c
   UNION ALL SELECT 'author', r.agent_id, r.author, learn_w('strong_a', r.outcome) * r.f,
-         learn_w('strong_b', r.outcome) * r.f, r.f FROM resolved r
+         learn_w('strong_b', r.outcome) * r.f, 0.0, r.f FROM resolved r
   UNION ALL SELECT 'author', '', '*', learn_w('strong_a', r.outcome) * r.f,
-         learn_w('strong_b', r.outcome) * r.f, r.f FROM resolved r
+         learn_w('strong_b', r.outcome) * r.f, 0.0, r.f FROM resolved r
   UNION ALL SELECT 'edge', '', r.edge_key, learn_w('edge_a', r.outcome) * r.f,
-         learn_w('edge_b', r.outcome) * r.f, r.f FROM resolved r WHERE r.edge_key IS NOT NULL
+         learn_w('edge_b', r.outcome) * r.f, 0.0, r.f
+    FROM resolved r WHERE r.edge_key IS NOT NULL
   UNION ALL SELECT 'edge', '', '*', learn_w('edge_a', r.outcome) * r.f,
-         learn_w('edge_b', r.outcome) * r.f, r.f FROM resolved r WHERE r.edge_key IS NOT NULL
+         learn_w('edge_b', r.outcome) * r.f, 0.0, r.f
+    FROM resolved r WHERE r.edge_key IS NOT NULL
 )
-INSERT INTO learning_stats (kind, subject, key, alpha, beta, n, updated_at)
-SELECT kind, subject, key, sum(alpha), sum(beta), sum(n), CAST(:now AS timestamptz)
+INSERT INTO learning_stats (kind, subject, key, alpha, beta, wn, n, updated_at)
+SELECT kind, subject, key, sum(alpha), sum(beta), sum(wn), sum(n), CAST(:now AS timestamptz)
 FROM parts
 GROUP BY kind, subject, key
 """
