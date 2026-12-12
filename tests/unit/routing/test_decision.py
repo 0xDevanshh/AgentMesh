@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 
 from app.enums import CandidateSource, Decision, DecisionStage
 from app.llm.base import LLMError
@@ -141,3 +142,20 @@ def test_a_mention_beats_the_occasion_rule() -> None:
     )  # fmt: skip
     got, _ = run([m])
     assert got["m"] == (Decision.NOTIFY, DecisionStage.MENTION)
+
+
+def test_low_trust_author_skips_the_judge_band() -> None:
+    """Reputation < 40: no benefit of the doubt. The gray band is dropped without a judge call."""
+
+    def boom(batch: list[Scored]) -> Mapping[str, JudgeVerdict]:
+        raise AssertionError("the judge must not be called for a low-trust author")
+
+    cfg = replace(CFG, skip_judge=True)
+    items = [mk("hi", 0.6), mk("mid", 0.3), mk("lo", 0.1), mk("m", 0.05, mention=True)]
+    stats = decide(items, cfg, boom)
+    got = {s.candidate.agent_id.removeprefix("id-"): (s.decision, s.stage) for s in items}
+    assert got["hi"] == (Decision.NOTIFY, DecisionStage.RULE)
+    assert got["mid"] == (Decision.DROP, DecisionStage.LOW_TRUST)
+    assert got["lo"] == (Decision.DROP, DecisionStage.RULE)
+    assert got["m"][0] is Decision.NOTIFY  # an explicit @mention still reaches the agent
+    assert stats.judge_calls == 0 and stats.explored == 0

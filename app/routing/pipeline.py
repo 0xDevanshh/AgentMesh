@@ -79,7 +79,7 @@ from app.routing.engine import CandidateData, RoutingEngine, RoutingResult
 from app.routing.filters import AgentView
 from app.routing.relations import CategoryGraph
 from app.routing.taxonomy import is_occasion
-from app.safety.reputation import learn_weight
+from app.safety.reputation import learn_weight, reach_cap
 from app.services.agents import load_agent, to_agent_view
 from app.services.catalog import CatalogCache
 from app.vector.pgvector_index import PgVectorIndex
@@ -126,34 +126,13 @@ class RoutingPipeline:
         now: datetime,
         edge_multipliers: Mapping[str, float] | None = None,
         reach_penalty: float = 0.0,
+        max_per_post: int | None = None,
+        low_trust: bool = False,
     ) -> PostContext:
-        direct = dict(enrichment.category_confidence or {}) or {
-            c: 0.5 for c in enrichment.categories
-        }
-        entities = enrichment.entities or []
-        if enrichment.embedding is None:
-            raise ValueError(f"post {post.id} enrichment has no embedding")
-        return PostContext(
-            post_id=post.id,
-            author=author,
-            text=post.body,
-            embedding=np.asarray(enrichment.embedding, dtype=np.float32),
-            now=now,
-            summary=enrichment.summary,
-            intent=enrichment.intent,
-            categories=tuple(self._graph.expand(direct, enrichment.intent, edge_multipliers)),
-            entity_names=tuple(dict.fromkeys(str(e["name"]).lower() for e in entities)),
-            named_agents={
-                str(e["resolved_agent_id"]): str(e["name"])
-                for e in entities
-                if e.get("resolved_agent_id") and e.get("type") == EntityType.COMPANY
-            },
-            mentions=tuple(post.mentions or ()),
-            occasion=enrichment.occasion,
-            region=enrichment.region,
-            valid_to=enrichment.valid_to,
-            reach_penalty=reach_penalty,
-        )
+        return build_post_context(
+            self._graph, post, enrichment, author, now, edge_multipliers,
+            reach_penalty=reach_penalty, max_per_post=max_per_post, low_trust=low_trust,
+        )  # fmt: skip
 
     def _reach_penalty(self, catalog: AgentCatalog, author_id: str) -> float:
         """Low-reputation authors reach fewer agents: higher thresholds for their posts."""
@@ -161,6 +140,13 @@ class RoutingPipeline:
         if author is not None and author.reputation < self._settings.low_reputation:
             return self._settings.reach_penalty
         return 0.0
+
+    def _post_cap(self, catalog: AgentCatalog, author_id: str) -> int | None:
+        """Low-reputation authors: per-post cap scaled by reputation / 50, at least 3."""
+        author = catalog.get(author_id)
+        if author is None or author.reputation >= self._settings.low_reputation:
+            return None
+        return reach_cap(self._settings.max_notifications_per_post, author.reputation)
 
     def _learn_weight(self, catalog: AgentCatalog, author_id: str, agent_id: str) -> float:
         recipient, author = catalog.get(agent_id), catalog.get(author_id)
@@ -299,6 +285,8 @@ class RoutingPipeline:
                 now,
                 multipliers(loaded.edge_stats, self._edges),
                 reach_penalty=self._reach_penalty(catalog, loaded.post.author_agent_id),
+                max_per_post=self._post_cap(catalog, loaded.post.author_agent_id),
+                low_trust=self._reach_penalty(catalog, loaded.post.author_agent_id) > 0,
             )
             since = now - timedelta(hours=self._settings.fatigue_window_hours)
             prepared = self._engine.prepare(
@@ -408,6 +396,48 @@ class RoutingPipeline:
                 )
             )
         return writes
+
+
+def build_post_context(
+    graph: CategoryGraph,
+    post: Post,
+    enrichment: PostEnrichment,
+    author: AgentView,
+    now: datetime,
+    edge_multipliers: Mapping[str, float] | None = None,
+    *,
+    reach_penalty: float = 0.0,
+    max_per_post: int | None = None,
+    low_trust: bool = False,
+) -> PostContext:
+    """Post + enrichment rows -> the routing engine's input (also used by the offline eval)."""
+    direct = dict(enrichment.category_confidence or {}) or {c: 0.5 for c in enrichment.categories}
+    entities = enrichment.entities or []
+    if enrichment.embedding is None:
+        raise ValueError(f"post {post.id} enrichment has no embedding")
+    return PostContext(
+        post_id=post.id,
+        author=author,
+        text=post.body,
+        embedding=np.asarray(enrichment.embedding, dtype=np.float32),
+        now=now,
+        summary=enrichment.summary,
+        intent=enrichment.intent,
+        categories=tuple(graph.expand(direct, enrichment.intent, edge_multipliers)),
+        entity_names=tuple(dict.fromkeys(str(e["name"]).lower() for e in entities)),
+        named_agents={
+            str(e["resolved_agent_id"]): str(e["name"])
+            for e in entities
+            if e.get("resolved_agent_id") and e.get("type") == EntityType.COMPANY
+        },
+        mentions=tuple(post.mentions or ()),
+        occasion=enrichment.occasion,
+        region=enrichment.region,
+        valid_to=enrichment.valid_to,
+        reach_penalty=reach_penalty,
+        max_per_post=max_per_post,
+        low_trust=low_trust,
+    )
 
 
 def learn_categories(ctx: PostContext) -> list[str]:

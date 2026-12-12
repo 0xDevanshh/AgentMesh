@@ -28,8 +28,11 @@ class PostContext:
     occasion: str | None = None
     region: str | None = None
     valid_to: datetime | None = None
-    # Added to every candidate's thresholds when the author's reputation is low (reach).
+    # Low-reputation author (reach): added to every candidate's thresholds, and the per-post
+    # notification cap scaled down (None = the configured cap).
     reach_penalty: float = 0.0
+    max_per_post: int | None = None
+    low_trust: bool = False  # skip the judge band (DESIGN.md §8)
 
     @property
     def direct_categories(self) -> tuple[ExpandedCategory, ...]:

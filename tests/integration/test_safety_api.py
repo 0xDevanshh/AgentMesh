@@ -218,7 +218,7 @@ def test_three_weighted_reports_hold_a_post_and_cut_reach(s: S) -> None:
 
     # Reach: a low-reputation author's posts need a higher score to notify anyone.
     s.c.catalog.invalidate()
-    nxt = s.post("zomato", "Free delivery on all Zomato orders this Diwali weekend").json()[
+    nxt = s.post("zomato", "Pay with any UPI app and get ₹75 off on Zomato orders").json()[
         "post_id"
     ]
     s.drain()
@@ -226,6 +226,19 @@ def test_three_weighted_reports_hold_a_post_and_cut_reach(s: S) -> None:
     scored = [c for c in trace["candidates"] if c["score"] is not None]
     th = scored[0]["features"]["thresholds"]
     assert th["reach_penalty"] == pytest.approx(0.10)
+    # Both thresholds move together, and the per-post cap shrinks with reputation (25 * 35/50).
+    assert th["notify"] - th["drop"] == pytest.approx(0.30)
+    assert th["max_per_post"] == 17
+    # No benefit of the doubt: the judge band is dropped, never judged (trust is not relevance).
+    assert th["judge_skipped"] is True
+    assert all(c["stage"] != "judge" for c in trace["candidates"])
+    gray = [c for c in scored if c["stage"] == "low_trust"]
+    assert gray, [(c["handle"], c["score"], c["stage"]) for c in scored]
+    assert all(th["drop"] < c["score"] < th["notify"] for c in gray)
+    assert all(c["decision"] == "drop" for c in gray)
+    assert all("author reputation below 40: judge skipped" in c["reason"] for c in gray)
+    notified = [c for c in scored if c["decision"] == "notify"]
+    assert all(c["score"] >= th["notify"] for c in notified)
 
 
 def test_strong_positive_feedback_raises_the_authors_reputation(s: S) -> None:

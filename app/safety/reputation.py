@@ -97,5 +97,14 @@ def learn_weight(
     return 0.5 if recipient_score < low_feedback_reputation else 1.0
 
 
+REACH_CAP_MIN = 3
+
+
+def reach_cap(max_per_post: int, score: float) -> int:
+    """Per-post notification cap for a low-reputation author: scaled by reputation / START,
+    never below REACH_CAP_MIN (nor above the configured cap)."""
+    return min(max_per_post, max(REACH_CAP_MIN, int(max_per_post * score / START)))
+
+
 def is_low(score: float, low_reputation: float) -> bool:
     return score < low_reputation

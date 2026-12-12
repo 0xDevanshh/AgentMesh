@@ -2,7 +2,8 @@
 
 Order: @mentions notify (stage=mention) -> a match only through occasion categories -> drop
 (occasion_only) -> daily budget used -> drop (budget) -> score >= notify threshold -> notify
-(rule); score <= drop threshold -> drop (rule) -> gray zone, best first: the first
+(rule); score <= drop threshold -> drop (rule) -> gray zone (for a low-reputation author: all
+dropped as low_trust, no judge call, no exploration), best first: the first
 `judge_max_calls` candidates go to ONE batched judge call; the rest, any candidate the judge
 didn't answer exactly once, or all of them if the call fails, notify iff score >= midpoint ->
 exploration (Thompson sampling): drops whose score is in [drop - explore_below_drop, notify)
@@ -37,6 +38,10 @@ class DecisionConfig:
     max_per_post: int
     explore_max_per_post: int = 2
     explore_below_drop: float = 0.10
+    # Low-reputation author (DESIGN.md §8): no benefit of the doubt. The gray zone is dropped
+    # without a judge call and nothing is explored; only scores above the (raised) notify
+    # threshold and @mentions go out. Trust is kept out of the judge, which judges relevance.
+    skip_judge: bool = False
 
     def thresholds(self, offset: float) -> tuple[float, float, float]:
         notify = self.notify_threshold + offset
@@ -114,6 +119,11 @@ def decide(
             gray.append(s)
 
     gray.sort(key=lambda x: -x.total)
+    if cfg.skip_judge:
+        for s in gray:
+            s.set(Decision.DROP, DecisionStage.LOW_TRUST)
+        _apply_post_cap(scored, cfg.max_per_post)
+        return DecisionStats(judge_calls=0, judged=0, judge_errors=0, explored=0)
     batch, over_cap = gray[: cfg.judge_max_calls], gray[cfg.judge_max_calls :]
     for s in over_cap:
         s.set(_by_midpoint(s, cfg), DecisionStage.JUDGE_CAP)

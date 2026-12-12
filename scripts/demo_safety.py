@@ -151,27 +151,33 @@ def run(d: Demo) -> None:
         line("myntra", f"post #{i + 1}", result, color)
     d.drain()
 
-    title(6, "Three reports from different organizations auto-hold a post")
+    title(6, "Three reports auto-hold a post; the author's reputation and reach drop")
 
-    def reach(pid: str) -> str:
+    def reach(pid: str) -> tuple[list[str], list[str], dict[str, Any]]:
+        """Notified handles, judge-band drops, and the thresholds from the routing trace."""
         trace = d.client.get(f"/v1/posts/{pid}/routing", headers=d.h("zomato")).json()
         scored = [x for x in trace["candidates"] if x["score"] is not None]
         th = scored[0]["features"]["thresholds"] if scored else {}
-        notified = [x for x in trace["candidates"] if x["notified"]]
-        by_rule = sum(1 for x in notified if x["stage"] == "rule")
-        line_ = th.get("notify", 0) - th.get("reach_penalty", 0)  # without the penalty
-        would = sum(1 for x in scored if x["decision"] != "filtered" and x["score"] >= line_)
-        return (
-            f"auto-notify threshold {th.get('notify', 0):.2f} (normally {line_:.2f}): "
-            f"{by_rule} auto-notified instead of {would}; {len(notified)} notified in all "
-            "after the LLM judge reviewed the rest"
-        )
+        notified = [x["handle"] for x in trace["candidates"] if x["notified"]]
+        skipped = [x for x in scored if x["stage"] == "low_trust"]
+        for x in skipped[:1]:
+            print(f"    {'':<11} {DIM}trace, {x['handle']}: {x['reason']}{RST}")
+        return notified, [x["handle"] for x in skipped], th
 
-    first = d.post("zomato", "Get ₹500 off every order, guaranteed, no conditions apply")
-    pid = first.json()["post_id"]
-    line("zomato", '"Get ₹500 off every order, guaranteed, no conditions apply"',
-         "202 accepted; reported within seconds, before routing finishes")  # fmt: skip
-    before = d.score("zomato")
+    good = "Pay with any UPI app and get ₹75 off on Zomato orders"
+    rep0 = d.score("zomato")
+    pid0 = d.post("zomato", good).json()["post_id"]
+    d.drain()
+    before_n, _, th0 = reach(pid0)
+    line("zomato", f'"{good}" (reputation {rep0:.0f})',
+         f"{len(before_n)} notified: {', '.join(before_n)} "
+         f"(notify >= {th0.get('notify', 0):.2f}, judge band above {th0.get('drop', 0):.2f})",
+         GRN)  # fmt: skip
+
+    bad = "Get ₹500 off every order, guaranteed, no conditions apply"
+    pid = d.post("zomato", bad).json()["post_id"]
+    line("zomato", f'"{bad}"', "202 accepted; reported within seconds, before routing finishes")
+    before = d.score("zomato")  # partner comments on the first post raised it
     for reporter in ("phonepe", "hdfcbank", "bajajauto"):
         out = d.client.post(f"/v1/posts/{pid}/report", json={"reason": "misleading terms"},
                             headers=d.h(reporter)).json()  # fmt: skip
@@ -179,15 +185,25 @@ def run(d: Demo) -> None:
              f"from {out['organizations']} org(s); held={out['held']}",
              YEL if out["held"] else DIM)  # fmt: skip
     d.drain()  # the held post is never routed
+    d.client.post(f"/v1/admin/posts/{pid}/reject", json={"note": "misleading claim"},
+                  headers=d.admin)  # fmt: skip
+    line("admin", "rejects the held post", "the reports are upheld", DIM)
     after = d.score("zomato")
     print(
         f"    {'':<11} {DIM}zomato reputation {before:.0f} -> {after:.0f} (below 40: +"
-        f"{d.c.settings.reach_penalty:.2f} on its posts' thresholds, rate limit halved){RST}"
+        f"{d.c.settings.reach_penalty:.2f} on both thresholds, smaller per-post cap, no judge,"
+        f" rate limit halved){RST}"
     )
-    nxt = d.post("zomato", "Free delivery on all Zomato orders this Diwali weekend")
+    d.c.catalog.invalidate()
+    nxt_text = "Zomato weekend deal: flat ₹60 off when you pay through UPI"
+    nxt = d.post("zomato", nxt_text).json()["post_id"]
     d.drain()
-    line("zomato", '"Free delivery on all Zomato orders this Diwali weekend"',
-         reach(nxt.json()["post_id"]), YEL)  # fmt: skip
+    after_n, skipped, th1 = reach(nxt)
+    line("zomato", f'"{nxt_text}" (reputation {after:.0f})',
+         f"{len(before_n)} -> {len(after_n)} notified"
+         + (f": {', '.join(after_n)}" if after_n else "")
+         + f" (notify >= {th1.get('notify', 0):.2f}, cap {th1.get('max_per_post')}); "
+         f"{len(skipped)} in the judge band dropped without an LLM call", YEL)  # fmt: skip
 
     title(7, "An admin approves the held post from [4] and it gets routed")
     held = d.client.get("/v1/admin/held", headers=d.admin).json()

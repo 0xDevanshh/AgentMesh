@@ -66,6 +66,11 @@ def build_reason(
             f"{notify_threshold:.2f}{sampled}; sent to learn whether this match is relevant. "
             f"{lead}.{tail}"
         )
+    elif stage is DecisionStage.LOW_TRUST:
+        text = (
+            f"Dropped: author reputation below 40: judge skipped (score {score:.2f} < notify "
+            f"threshold {notify_threshold:.2f}). {lead}.{tail}"
+        )
     elif stage is DecisionStage.POST_CAP:
         text = f"Dropped: per-post cap of {max_per_post} notifications reached. {lead}.{tail}"
     elif stage is DecisionStage.JUDGE and verdict is not None:

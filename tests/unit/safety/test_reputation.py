@@ -50,3 +50,13 @@ def test_sql_mirrors_the_python_constants() -> None:
     # rep_author_w(): the feedback deltas.
     for delta in AUTHOR_FEEDBACK.values():
         assert _num(delta) in MIGRATION, delta
+
+
+def test_reach_cap_scales_with_reputation_and_has_a_floor() -> None:
+    from app.safety.reputation import reach_cap
+
+    assert reach_cap(25, 35) == 17  # 25 * 35 / 50
+    assert reach_cap(25, 20) == 10
+    assert reach_cap(25, 5) == 3  # never below 3
+    assert reach_cap(2, 35) == 2  # never above the configured cap
+    assert reach_cap(25, 50) == 25

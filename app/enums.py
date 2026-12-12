@@ -197,6 +197,7 @@ class DecisionStage(StrEnum):
     BUDGET = "budget"  # recipient's daily notification budget is used up
     POST_CAP = "post_cap"  # per-post notification cap reached
     EXPLORATION = "exploration"  # a just-below-threshold drop notified at random (learning)
+    LOW_TRUST = "low_trust"  # gray zone of a low-reputation author's post: judge skipped, dropped
 
 
 class NotificationStatus(StrEnum):

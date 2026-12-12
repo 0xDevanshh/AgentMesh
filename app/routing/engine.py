@@ -12,7 +12,7 @@ import random
 import time
 from collections import Counter
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from app.config import Settings
@@ -260,7 +260,7 @@ class RoutingEngine:
             finally:
                 judge_time[0] += t() - start
 
-        stats = decide(live, self.cfg.decision, judge_fn, self._explore_fn(post))
+        stats = decide(live, self._decision_cfg(post), judge_fn, self._explore_fn(post))
         for s in scored:
             if s.candidate.agent_id in filtered:
                 s.set(Decision.FILTERED, DecisionStage.FILTER)
@@ -327,11 +327,20 @@ class RoutingEngine:
 
         return explore
 
+    def _decision_cfg(self, post: PostContext) -> DecisionConfig:
+        """The post's own cap when its author's reputation scaled it down (reach)."""
+        d = self.cfg.decision
+        if post.low_trust:
+            d = replace(d, skip_judge=True)
+        if post.max_per_post is None or post.max_per_post >= d.max_per_post:
+            return d
+        return replace(d, max_per_post=post.max_per_post)
+
     def _outcome(
         self, post: PostContext, s: Scored, filtered: tuple[str, str] | None
     ) -> CandidateOutcome:
         assert s.decision is not None and s.stage is not None
-        d = self.cfg.decision
+        d = self._decision_cfg(post)
         notify_t, drop_t, _ = d.thresholds(s.offset)
         if filtered is not None:
             reason = filter_reason(*filtered)
@@ -356,6 +365,8 @@ class RoutingEngine:
                 "drop": drop_t,
                 "offset": s.profile.threshold_offset,
                 "reach_penalty": s.reach_penalty,
+                "max_per_post": d.max_per_post,
+                "judge_skipped": d.skip_judge,
             },
             "exploration": {"sampled_score": s.explore_score}
             if s.explore_score is not None
