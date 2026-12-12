@@ -1,0 +1,102 @@
+# Category relationship graph: "a post in <from_category> with one of <intents> is relevant to
+# agents in <to_category>, because <relation>". Relevance between companies is mostly
+# COMPLEMENTARITY (a merchant offer matters to payment apps and card issuers who can stack an
+# offer on it), which embedding similarity alone does not capture (DESIGN.md "Key insight").
+#
+# Loaded and validated at startup (app/routing/relations.py): every category must exist in the
+# taxonomy, intents must be valid, weight in (0, 1]. Expansion is ONE hop and a category the
+# post already has directly always wins over a derived one.
+#
+# Derived confidence = source category confidence x weight.
+# explanation is a template: {from}, {to}, {intent} (intent rendered as words).
+version: 1
+edges:
+  # ---- merchant offers -> payment apps and card issuers (stack cashback / card discounts) ----
+  - {from_category: food_delivery, intents: [offer_discount], to_category: payments, weight: 0.8, relation: payment_partner,
+     explanation: "Payment-partner opportunity: {from} offer -> {to}"}
+  - {from_category: food_delivery, intents: [offer_discount], to_category: cards_credit, weight: 0.7, relation: card_partner,
+     explanation: "Card-partner opportunity: {from} offer -> {to}"}
+  - {from_category: quick_commerce, intents: [offer_discount], to_category: payments, weight: 0.8, relation: payment_partner,
+     explanation: "Payment-partner opportunity: {from} offer -> {to}"}
+  - {from_category: quick_commerce, intents: [offer_discount], to_category: cards_credit, weight: 0.7, relation: card_partner,
+     explanation: "Card-partner opportunity: {from} offer -> {to}"}
+  - {from_category: ecommerce, intents: [offer_discount], to_category: payments, weight: 0.8, relation: payment_partner,
+     explanation: "Payment-partner opportunity: {from} sale -> {to}"}
+  - {from_category: ecommerce, intents: [offer_discount], to_category: cards_credit, weight: 0.7, relation: card_partner,
+     explanation: "Card-partner opportunity: {from} sale -> {to}"}
+  - {from_category: travel_hospitality, intents: [offer_discount], to_category: payments, weight: 0.8, relation: payment_partner,
+     explanation: "Payment-partner opportunity: {from} offer -> {to}"}
+  - {from_category: travel_hospitality, intents: [offer_discount], to_category: cards_credit, weight: 0.7, relation: card_partner,
+     explanation: "Card-partner opportunity: {from} offer -> {to}"}
+  - {from_category: fashion_beauty, intents: [offer_discount], to_category: payments, weight: 0.8, relation: payment_partner,
+     explanation: "Payment-partner opportunity: {from} offer -> {to}"}
+  - {from_category: fashion_beauty, intents: [offer_discount], to_category: cards_credit, weight: 0.7, relation: card_partner,
+     explanation: "Card-partner opportunity: {from} offer -> {to}"}
+  - {from_category: electronics, intents: [offer_discount, product_launch], to_category: cards_credit, weight: 0.7, relation: card_partner,
+     explanation: "Card / no-cost-EMI opportunity: {from} {intent} -> {to}"}
+  - {from_category: electronics, intents: [offer_discount], to_category: payments, weight: 0.6, relation: payment_partner,
+     explanation: "Payment-partner opportunity: {from} offer -> {to}"}
+  - {from_category: telecom, intents: [offer_discount, product_launch], to_category: payments, weight: 0.6, relation: payment_partner,
+     explanation: "Recharge-payment opportunity: {from} {intent} -> {to}"}
+
+  # ---- festive / sale season: everyone who stacks offers on consumer spend ----
+  - {from_category: festive_offers, intents: any, to_category: payments, weight: 0.6, relation: payment_partner,
+     explanation: "Festive-season payment tie-in: {from} -> {to}"}
+  - {from_category: festive_offers, intents: any, to_category: cards_credit, weight: 0.6, relation: card_partner,
+     explanation: "Festive-season card offer tie-in: {from} -> {to}"}
+  - {from_category: festive_offers, intents: any, to_category: ecommerce, weight: 0.4, relation: cross_sell,
+     explanation: "Festive-season cross-sell: {from} -> {to}"}
+
+  # ---- big-ticket purchases -> financing and insurance ----
+  - {from_category: automotive_2w, intents: [product_launch, offer_discount], to_category: lending, weight: 0.7, relation: financing_partner,
+     explanation: "Vehicle-financing opportunity: {from} {intent} -> {to}"}
+  - {from_category: automotive_2w, intents: [product_launch, offer_discount], to_category: insurance, weight: 0.6, relation: insurance_partner,
+     explanation: "Motor-insurance opportunity: {from} {intent} -> {to}"}
+  - {from_category: automotive_4w, intents: [product_launch, offer_discount], to_category: lending, weight: 0.7, relation: financing_partner,
+     explanation: "Vehicle-financing opportunity: {from} {intent} -> {to}"}
+  - {from_category: automotive_4w, intents: [product_launch, offer_discount], to_category: insurance, weight: 0.6, relation: insurance_partner,
+     explanation: "Motor-insurance opportunity: {from} {intent} -> {to}"}
+  - {from_category: electronics, intents: [product_launch, offer_discount], to_category: lending, weight: 0.5, relation: financing_partner,
+     explanation: "Consumer-durable financing opportunity: {from} {intent} -> {to}"}
+  - {from_category: real_estate, intents: any, to_category: lending, weight: 0.7, relation: financing_partner,
+     explanation: "Home-loan opportunity: {from} {intent} -> {to}"}
+  - {from_category: education, intents: [offer_discount, product_launch], to_category: lending, weight: 0.5, relation: financing_partner,
+     explanation: "Education-loan opportunity: {from} {intent} -> {to}"}
+  - {from_category: travel_hospitality, intents: [offer_discount, product_launch], to_category: insurance, weight: 0.5, relation: insurance_partner,
+     explanation: "Travel-insurance opportunity: {from} {intent} -> {to}"}
+  - {from_category: healthcare, intents: [offer_discount, product_launch], to_category: insurance, weight: 0.6, relation: insurance_partner,
+     explanation: "Health-insurance opportunity: {from} {intent} -> {to}"}
+
+  # ---- operations ----
+  - {from_category: ecommerce, intents: [offer_discount, announcement], to_category: logistics, weight: 0.5, relation: logistics_partner,
+     explanation: "Logistics opportunity: {from} {intent} -> {to}"}
+
+  # ---- cross-sell bundles ----
+  - {from_category: telecom, intents: [product_launch, offer_discount], to_category: media_entertainment, weight: 0.5, relation: cross_sell,
+     explanation: "Bundle opportunity: {from} {intent} -> {to}"}
+  - {from_category: media_entertainment, intents: [product_launch, offer_discount], to_category: telecom, weight: 0.5, relation: cross_sell,
+     explanation: "Bundle opportunity: {from} {intent} -> {to}"}
+  # No cards_credit -> ecommerce / travel edges: a generic card offer is not a tie-in for a
+  # marketplace or a travel site, and a card offer ON flights is already travel_hospitality.
+
+  # ---- market impact: prices and rates that move other industries ----
+  - {from_category: fuel_energy, intents: [market_update, regulatory_update], to_category: automotive_2w, weight: 0.7, relation: market_impact,
+     explanation: "Market impact: {from} {intent} affects {to}"}
+  - {from_category: fuel_energy, intents: [market_update, regulatory_update], to_category: automotive_4w, weight: 0.7, relation: market_impact,
+     explanation: "Market impact: {from} {intent} affects {to}"}
+  - {from_category: fuel_energy, intents: [market_update, regulatory_update], to_category: mobility, weight: 0.7, relation: market_impact,
+     explanation: "Market impact: {from} {intent} affects {to}"}
+  - {from_category: fuel_energy, intents: [market_update, regulatory_update], to_category: logistics, weight: 0.5, relation: market_impact,
+     explanation: "Market impact: {from} {intent} affects {to} costs"}
+  - {from_category: banking, intents: [regulatory_update, market_update], to_category: lending, weight: 0.8, relation: market_impact,
+     explanation: "Market impact: {from} {intent} affects {to} rates"}
+  - {from_category: banking, intents: [regulatory_update, market_update], to_category: investments, weight: 0.6, relation: market_impact,
+     explanation: "Market impact: {from} {intent} affects {to}"}
+  - {from_category: banking, intents: [regulatory_update, market_update], to_category: automotive_2w, weight: 0.5, relation: market_impact,
+     explanation: "Market impact: {from} {intent} affects {to} financing demand"}
+  - {from_category: banking, intents: [regulatory_update, market_update], to_category: automotive_4w, weight: 0.5, relation: market_impact,
+     explanation: "Market impact: {from} {intent} affects {to} financing demand"}
+  - {from_category: lending, intents: [regulatory_update, market_update], to_category: banking, weight: 0.8, relation: market_impact,
+     explanation: "Market impact: {from} {intent} affects {to}"}
+  - {from_category: lending, intents: [regulatory_update, market_update], to_category: real_estate, weight: 0.6, relation: market_impact,
+     explanation: "Market impact: {from} {intent} affects {to} demand"}

@@ -1,0 +1,167 @@
+"""Category relationship graph: complementarity edges between taxonomy categories.
+
+Embedding similarity finds same-topic agents (often competitors). The valuable matches are
+partners: a merchant's offer matters to payment apps and card issuers that can stack an offer on
+it. `data/taxonomy_relations.yaml` encodes those relations; `CategoryGraph.expand` turns a post's
+direct categories into direct + derived categories (one hop, direct always wins).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+
+from app.enums import Intent, Relation
+from app.routing.taxonomy import is_category
+
+_TEMPLATE_FIELDS = {"from": "x", "to": "y", "intent": "z"}
+
+
+class RelationsError(ValueError):
+    """The relations file is missing or invalid (raised at startup)."""
+
+
+class RelationEdge(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    from_category: str
+    intents: list[Intent] | Literal["any"]
+    to_category: str
+    weight: float = Field(gt=0, le=1)
+    relation: Relation
+    explanation: str = Field(min_length=5, max_length=200)
+
+    @field_validator("from_category", "to_category")
+    @classmethod
+    def _known_category(cls, v: str) -> str:
+        if not is_category(v):
+            raise ValueError(f"unknown taxonomy category {v!r}")
+        return v
+
+    @field_validator("explanation")
+    @classmethod
+    def _valid_template(cls, v: str) -> str:
+        try:
+            v.format(**_TEMPLATE_FIELDS)
+        except (KeyError, IndexError, ValueError) as exc:
+            raise ValueError(f"bad template {v!r}: use only {{from}}, {{to}}, {{intent}}") from exc
+        return v
+
+    @model_validator(mode="after")
+    def _no_self_loop(self) -> RelationEdge:
+        if self.from_category == self.to_category:
+            raise ValueError(f"self-loop on {self.from_category}")
+        if isinstance(self.intents, list) and not self.intents:
+            raise ValueError("intents must be a non-empty list or 'any'")
+        return self
+
+    def applies_to(self, intent: str | None) -> bool:
+        if self.intents == "any":
+            return True
+        return intent is not None and intent in self.intents
+
+    def explain(self, intent: str | None) -> str:
+        return self.explanation.format(
+            **{
+                "from": self.from_category,
+                "to": self.to_category,
+                "intent": (intent or "post").replace("_", " "),
+            }
+        )
+
+
+class RelationsFile(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: Literal[1]
+    edges: list[RelationEdge] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _no_duplicates(self) -> RelationsFile:
+        seen: dict[tuple[str, str, str], int] = {}
+        for i, e in enumerate(self.edges):
+            intents = ["any"] if e.intents == "any" else [x.value for x in e.intents]
+            for intent in intents:
+                key = (e.from_category, e.to_category, intent)
+                if key in seen:
+                    raise ValueError(f"edges {seen[key]} and {i} both map {key}")
+                seen[key] = i
+        return self
+
+
+@dataclass(frozen=True)
+class ExpandedCategory:
+    """A post category: direct (from enrichment) or derived through one graph edge."""
+
+    name: str
+    confidence: float
+    derived: bool = False
+    relation: Relation | None = None
+    via: str | None = None  # the direct category the edge starts from
+    edge_weight: float | None = None
+    explanation: str | None = None
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "name": self.name,
+            "confidence": round(self.confidence, 3),
+            "derived": self.derived,
+            "relation": self.relation.value if self.relation else None,
+            "via": self.via,
+            "edge_weight": self.edge_weight,
+            "explanation": self.explanation,
+        }
+
+
+class CategoryGraph:
+    def __init__(self, edges: list[RelationEdge]) -> None:
+        self._by_from: dict[str, list[RelationEdge]] = {}
+        for e in edges:
+            self._by_from.setdefault(e.from_category, []).append(e)
+        self.edges: tuple[RelationEdge, ...] = tuple(edges)
+
+    @classmethod
+    def load(cls, path: str | Path) -> CategoryGraph:
+        p = Path(path)
+        try:
+            raw = yaml.safe_load(p.read_text(encoding="utf-8"))
+        except FileNotFoundError as exc:
+            raise RelationsError(f"relations file not found: {p}") from exc
+        except yaml.YAMLError as exc:
+            raise RelationsError(f"relations file {p} is not valid YAML: {exc}") from exc
+        try:
+            parsed = RelationsFile.model_validate(raw)
+        except ValidationError as exc:
+            raise RelationsError(f"relations file {p} is invalid:\n{exc}") from exc
+        return cls(parsed.edges)
+
+    def expand(self, direct: Mapping[str, float], intent: str | None) -> list[ExpandedCategory]:
+        """Direct categories, then derived ones (confidence = source x weight), best first."""
+        out = [
+            ExpandedCategory(name, conf)
+            for name, conf in sorted(direct.items(), key=lambda kv: -kv[1])
+        ]
+        derived: dict[str, ExpandedCategory] = {}
+        for src, conf in direct.items():
+            for edge in self._by_from.get(src, ()):
+                if edge.to_category in direct or not edge.applies_to(intent):
+                    continue  # a direct category always wins over a derived one
+                cand = ExpandedCategory(
+                    name=edge.to_category,
+                    confidence=conf * edge.weight,
+                    derived=True,
+                    relation=edge.relation,
+                    via=src,
+                    edge_weight=edge.weight,
+                    explanation=edge.explain(intent),
+                )
+                best = derived.get(edge.to_category)
+                if best is None or cand.confidence > best.confidence:
+                    derived[edge.to_category] = cand
+        out.extend(sorted(derived.values(), key=lambda c: (-c.confidence, c.name)))
+        return out

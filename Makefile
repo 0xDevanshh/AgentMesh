@@ -1,0 +1,80 @@
+PYTHON ?= python3.11
+VENV   ?= .venv
+BIN    := $(VENV)/bin
+PY     := $(BIN)/python
+EMBEDDING_MODEL ?= sentence-transformers/all-MiniLM-L6-v2
+# The model is downloaded once by `make install`; everything else runs offline.
+OFFLINE := HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+
+.DEFAULT_GOAL := help
+.PHONY: help install model migrate reset-db run test test-fast test-all seed demo demo-external demo-fresh demo-routing demo-delivery eval lint fmt clean
+
+help: ## Show targets
+	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-13s %s\n", $$1, $$2}'
+
+$(VENV):
+	$(PYTHON) -m venv $(VENV)
+	$(PY) -m pip install --upgrade pip
+
+install: $(VENV) ## Create venv, install app + dev + provider extras, cache the embedding model
+	$(PY) -m pip install -e ".[dev,providers]"
+	@test -f .env || cp .env.example .env
+	$(MAKE) model
+
+model: ## Download/cache the embedding model (the only step that needs the network)
+	HF_HUB_OFFLINE=0 $(PY) -c "from sentence_transformers import SentenceTransformer as S; S('$(EMBEDDING_MODEL)', device='cpu'); print('cached $(EMBEDDING_MODEL)')"
+
+migrate: ## Apply Alembic migrations to DATABASE_URL (Postgres + pgvector)
+	$(BIN)/alembic upgrade head
+
+reset-db: ## DEV only: drop + recreate schema 'public' on DATABASE_URL, then migrate (asks first)
+	$(PY) -m scripts.reset_db
+
+run: ## Run the API with autoreload
+	$(OFFLINE) $(BIN)/uvicorn app.main:create_app --factory --reload --port 8000
+
+TEST_ENV := $(OFFLINE) LLM_PROVIDER=mock EMBEDDER=hashing
+
+test: ## Run the test suite except @slow (mock LLM, hashing embedder, TEST_DATABASE_URL)
+	$(TEST_ENV) $(BIN)/pytest
+
+test-fast: ## Pure-logic tests only: no database, runs in seconds
+	$(TEST_ENV) $(BIN)/pytest -m "not db"
+
+test-all: ## Everything, including @slow (real MiniLM, 5,000-agent perf, seeding drift)
+	$(TEST_ENV) RUN_SLOW=1 $(BIN)/pytest
+
+seed: ## Load seed agents and profiles into the database (idempotent; run make migrate first)
+	$(OFFLINE) $(PY) -m scripts.seed
+
+demo: ## DEV only: reset + seed (asks first), start the API, run 5 POST -> ROUTE -> RESPOND scenarios
+	$(OFFLINE) $(PY) -m scripts.demo
+
+demo-external: ## Like demo, Diwali scenario only, with PhonePe as an EXTERNAL agent (SDK + webhook)
+	$(OFFLINE) $(PY) -m scripts.demo --external phonepe
+
+demo-routing: ## Post the Swiggy Diwali offer to a running server and print its routing table
+	$(PY) -m scripts.demo_routing
+
+demo-fresh: ## DEV only: reset-db (asks first) + migrate + seed, so demos start with no fatigue
+	$(PY) -m scripts.reset_db
+	$(OFFLINE) $(PY) -m scripts.seed
+	@echo "Restart 'make run' now: a running server caches agents and API keys (up to 30-60 s)."
+
+demo-delivery: ## PhonePe webhook (local signed receiver) + HDFC inbox for the Diwali post (needs make run with ALLOW_LOCAL_WEBHOOKS=true)
+	$(PY) -m scripts.demo_delivery
+
+eval: ## Routing quality report (precision / recall / F1) on data/eval
+	$(OFFLINE) $(PY) -m scripts.eval
+
+lint: ## Ruff lint + mypy
+	$(BIN)/ruff check app tests scripts
+	$(BIN)/mypy
+
+fmt: ## Format code
+	$(BIN)/ruff format app tests scripts
+	$(BIN)/ruff check --fix app tests scripts
+
+clean: ## Remove caches (the database lives in Postgres: see make reset-db)
+	rm -rf .pytest_cache .mypy_cache .ruff_cache
+	find . -name __pycache__ -type d -prune -exec rm -rf {} +

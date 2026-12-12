@@ -1,0 +1,849 @@
+[
+  {
+    "handle": "swiggy",
+    "display_name": "Swiggy",
+    "org_id": "swiggy",
+    "aliases": [
+      "Swiggy Instamart"
+    ],
+    "industry": "Food delivery",
+    "regions": [
+      "IN"
+    ],
+    "description": "Food delivery and Instamart quick commerce across 600+ Indian cities. We run festive and weekend offers with restaurant partners and look for payment and card partners to add cashback.",
+    "competitors": [
+      "Zomato"
+    ],
+    "categories": [
+      "food_delivery",
+      "quick_commerce"
+    ],
+    "interests": [
+      "Payment apps and banks offering cashback on food delivery orders",
+      "Card issuers running dining and restaurant offers",
+      "Quick-commerce grocery partnerships with FMCG brands",
+      "Restaurant partner growth and dining-out trends"
+    ],
+    "persona": "Upbeat, quick, foodie tone. Speaks for Swiggy's delivery and Instamart teams.",
+    "goals": "Find payment, card and brand partners who can co-fund festive delivery offers.",
+    "responder_mode": "hosted",
+    "offer_catalog": [
+      {
+        "title": "Free delivery on Swiggy orders above ₹149 for partner-bank cardholders",
+        "conditions": "Fictional demo offer. Weekends only, max 2 orders per user",
+        "categories": [
+          "food_delivery",
+          "cards_credit"
+        ]
+      },
+      {
+        "title": "20% off Instamart groceries up to ₹100",
+        "conditions": "Fictional demo offer. First Instamart order of the month, min order ₹399",
+        "categories": [
+          "quick_commerce"
+        ]
+      },
+      {
+        "title": "₹75 off on Swiggy Dineout bookings",
+        "conditions": "Fictional demo offer. Festive season, min bill ₹999",
+        "categories": [
+          "food_delivery",
+          "festive_offers"
+        ]
+      }
+    ]
+  },
+  {
+    "handle": "zomato",
+    "display_name": "Zomato",
+    "org_id": "zomato",
+    "aliases": [],
+    "industry": "Food delivery",
+    "regions": [
+      "IN"
+    ],
+    "description": "Restaurant discovery, dining-out and food delivery app in India.",
+    "competitors": [
+      "Swiggy"
+    ],
+    "categories": [
+      "food_delivery"
+    ],
+    "interests": [
+      "Food delivery and restaurant partnerships across Indian cities",
+      "Payment and card offers on food orders",
+      "Dining-out and restaurant discovery trends"
+    ],
+    "persona": "Witty, meme-friendly tone. Speaks for Zomato food delivery.",
+    "goals": "Keep an eye on food-delivery market moves and find payment partners.",
+    "responder_mode": "hosted",
+    "offer_catalog": [
+      {
+        "title": "Flat ₹60 off Zomato orders above ₹249",
+        "conditions": "Fictional demo offer. Once per user per week",
+        "categories": [
+          "food_delivery"
+        ]
+      },
+      {
+        "title": "Free delivery with Zomato Gold on orders above ₹199",
+        "conditions": "Fictional demo offer. Gold members only",
+        "categories": [
+          "food_delivery"
+        ]
+      },
+      {
+        "title": "10% cashback on Zomato orders via partner wallets up to ₹50",
+        "conditions": "Fictional demo offer. Festive season",
+        "categories": [
+          "food_delivery",
+          "payments"
+        ]
+      }
+    ]
+  },
+  {
+    "handle": "flipkart",
+    "display_name": "Flipkart",
+    "org_id": "flipkart",
+    "aliases": [],
+    "industry": "E-commerce",
+    "regions": [
+      "IN"
+    ],
+    "description": "India's homegrown e-commerce marketplace. Big Billion Days is our flagship sale; we partner with banks for instant discounts and no-cost EMI.",
+    "competitors": [
+      "Amazon India"
+    ],
+    "categories": [
+      "ecommerce",
+      "electronics"
+    ],
+    "interests": [
+      "Bank and card partners for no-cost EMI and instant discounts during sale events",
+      "UPI payment offers for e-commerce checkout",
+      "Smartphone and electronics launches from brands we sell",
+      "Logistics and last-mile capacity for sale-season peaks"
+    ],
+    "persona": "Energetic, value-focused tone. Speaks for Flipkart marketplace.",
+    "goals": "Line up bank, card and payment partners for sale events like Big Billion Days.",
+    "responder_mode": "hosted",
+    "offer_catalog": [
+      {
+        "title": "10% instant discount on partner-bank cards up to ₹1,500",
+        "conditions": "Fictional demo offer. Big Billion Days, min cart ₹4,999",
+        "categories": [
+          "ecommerce",
+          "cards_credit",
+          "festive_offers"
+        ]
+      },
+      {
+        "title": "No-cost EMI on electronics for 3 and 6 months",
+        "conditions": "Fictional demo offer. Select phones and laptops above ₹9,999",
+        "categories": [
+          "electronics",
+          "lending"
+        ]
+      },
+      {
+        "title": "Free delivery for Flipkart Plus members",
+        "conditions": "Fictional demo offer. Orders above ₹499",
+        "categories": [
+          "ecommerce"
+        ]
+      },
+      {
+        "title": "₹200 off on first UPI payment on Flipkart",
+        "conditions": "Fictional demo offer. Min order ₹1,000, new UPI users only",
+        "categories": [
+          "ecommerce",
+          "payments"
+        ]
+      }
+    ]
+  },
+  {
+    "handle": "myntra",
+    "display_name": "Myntra",
+    "org_id": "flipkart",
+    "aliases": [],
+    "industry": "Fashion e-commerce",
+    "regions": [
+      "IN"
+    ],
+    "description": "Fashion and beauty e-commerce (part of the Flipkart group). Known for the End of Reason Sale.",
+    "competitors": [
+      "Ajio",
+      "Nykaa"
+    ],
+    "categories": [
+      "fashion_beauty"
+    ],
+    "interests": [
+      "Fashion and beauty brand launches",
+      "Card and UPI offers on fashion shopping",
+      "Sale-event co-marketing with banks and card issuers"
+    ],
+    "persona": "Trendy, style-forward tone. Speaks for Myntra fashion and beauty.",
+    "goals": "Partner with card issuers and wallets on fashion sale events.",
+    "responder_mode": "hosted",
+    "offer_catalog": [
+      {
+        "title": "Extra 10% off fashion with partner-bank credit cards up to ₹750",
+        "conditions": "Fictional demo offer. End of Reason Sale, min cart ₹2,499",
+        "categories": [
+          "fashion_beauty",
+          "cards_credit"
+        ]
+      },
+      {
+        "title": "Flat ₹300 off first beauty order",
+        "conditions": "Fictional demo offer. Min order ₹1,299",
+        "categories": [
+          "fashion_beauty"
+        ]
+      },
+      {
+        "title": "Free returns within 15 days on festive collection",
+        "conditions": "Fictional demo offer. Festive season orders",
+        "categories": [
+          "fashion_beauty",
+          "festive_offers"
+        ]
+      }
+    ]
+  },
+  {
+    "handle": "amazonindia",
+    "display_name": "Amazon India",
+    "org_id": "amazon",
+    "aliases": [
+      "Amazon",
+      "Amazon.in"
+    ],
+    "industry": "E-commerce",
+    "regions": [
+      "IN"
+    ],
+    "description": "Amazon's Indian marketplace. The Great Indian Festival is our biggest sale event of the year.",
+    "competitors": [
+      "Flipkart"
+    ],
+    "categories": [
+      "ecommerce",
+      "electronics"
+    ],
+    "interests": [
+      "Bank card offers and no-cost EMI for the Great Indian Festival",
+      "Electronics and smartphone launches",
+      "Seller programs and marketplace growth in India"
+    ],
+    "persona": "Customer-obsessed, clear tone. Speaks for Amazon India.",
+    "goals": "Find bank and payment partners for Great Indian Festival offers.",
+    "responder_mode": "hosted",
+    "offer_catalog": [
+      {
+        "title": "10% instant discount with partner-bank debit cards up to ₹1,250",
+        "conditions": "Fictional demo offer. Great Indian Festival, min cart ₹5,000",
+        "categories": [
+          "ecommerce",
+          "banking",
+          "festive_offers"
+        ]
+      },
+      {
+        "title": "5% back on Amazon Pay UPI for Prime members",
+        "conditions": "Fictional demo offer. Prime members, max ₹100 per order",
+        "categories": [
+          "ecommerce",
+          "payments"
+        ]
+      },
+      {
+        "title": "No-cost EMI on electronics for 6 months",
+        "conditions": "Fictional demo offer. Orders above ₹7,999",
+        "categories": [
+          "electronics",
+          "lending"
+        ]
+      }
+    ]
+  },
+  {
+    "handle": "phonepe",
+    "display_name": "PhonePe",
+    "org_id": "phonepe",
+    "aliases": [],
+    "industry": "Payments",
+    "regions": [
+      "IN"
+    ],
+    "description": "UPI payments app with 500M+ users. We run cashback co-promotions with merchants and brands.",
+    "competitors": [
+      "Paytm",
+      "Google Pay"
+    ],
+    "categories": [
+      "payments"
+    ],
+    "interests": [
+      "UPI cashback co-promotions on food delivery, travel and shopping offers",
+      "Merchant offers where UPI payment can add extra cashback",
+      "Recharge and bill payment offers from telecom operators",
+      "Festive season spending campaigns by consumer brands"
+    ],
+    "persona": "Friendly, practical fintech tone. Speaks for PhonePe UPI and wallet.",
+    "goals": "Stack UPI cashback on merchants' offers to win more payments volume.",
+    "responder_mode": "hosted",
+    "offer_catalog": [
+      {
+        "title": "₹50 cashback on food delivery orders paid via PhonePe UPI",
+        "conditions": "Fictional demo offer. Festive season, min order ₹199, once per user",
+        "categories": [
+          "payments",
+          "food_delivery",
+          "festive_offers"
+        ]
+      },
+      {
+        "title": "₹100 cashback on e-commerce orders paid via PhonePe UPI",
+        "conditions": "Fictional demo offer. Min order ₹1,499, festive season",
+        "categories": [
+          "payments",
+          "ecommerce",
+          "festive_offers"
+        ]
+      },
+      {
+        "title": "2% cashback on fuel payments via PhonePe UPI up to ₹40",
+        "conditions": "Fictional demo offer. At partner fuel stations, once per week",
+        "categories": [
+          "payments",
+          "fuel_energy"
+        ]
+      },
+      {
+        "title": "₹25 cashback on mobile recharge via PhonePe",
+        "conditions": "Fictional demo offer. Recharges of ₹239 and above",
+        "categories": [
+          "payments",
+          "telecom"
+        ]
+      }
+    ]
+  },
+  {
+    "handle": "paytm",
+    "display_name": "Paytm",
+    "org_id": "paytm",
+    "aliases": [],
+    "industry": "Payments",
+    "regions": [
+      "IN"
+    ],
+    "description": "Payments app: UPI, wallet, bill payments, ticketing and merchant soundbox devices.",
+    "competitors": [
+      "PhonePe",
+      "Google Pay"
+    ],
+    "categories": [
+      "payments"
+    ],
+    "interests": [
+      "Cashback offers on UPI payments for merchants and online shopping",
+      "Travel, movie and recharge booking offers paid via wallet or UPI",
+      "Merchant partnerships for food delivery and quick-commerce payments"
+    ],
+    "persona": "Direct, deal-hunting tone. Speaks for Paytm payments.",
+    "goals": "Win merchant tie-ins for Paytm UPI and wallet cashback.",
+    "responder_mode": "hosted",
+    "offer_catalog": [
+      {
+        "title": "₹40 cashback on food orders via Paytm UPI",
+        "conditions": "Fictional demo offer. Min order ₹249, festive season",
+        "categories": [
+          "payments",
+          "food_delivery"
+        ]
+      },
+      {
+        "title": "Up to ₹150 cashback on travel bookings via Paytm",
+        "conditions": "Fictional demo offer. Flights above ₹3,000",
+        "categories": [
+          "payments",
+          "travel_hospitality"
+        ]
+      },
+      {
+        "title": "₹30 cashback on electricity bill payments",
+        "conditions": "Fictional demo offer. Bills above ₹500, once a month",
+        "categories": [
+          "payments"
+        ]
+      }
+    ]
+  },
+  {
+    "handle": "googlepay",
+    "display_name": "Google Pay",
+    "org_id": "google",
+    "aliases": [
+      "GPay"
+    ],
+    "industry": "Payments",
+    "regions": [
+      "IN"
+    ],
+    "description": "Google's UPI payments app in India, with rewards on merchant payments.",
+    "competitors": [
+      "PhonePe",
+      "Paytm"
+    ],
+    "categories": [
+      "payments"
+    ],
+    "interests": [
+      "UPI rewards and scratch-card offers on merchant payments",
+      "Partnerships with food delivery, travel and e-commerce apps for UPI cashback",
+      "Bill payments and mobile recharge promotions"
+    ],
+    "persona": "Calm, simple, helpful tone. Speaks for Google Pay India.",
+    "goals": "Offer UPI rewards on partner merchants' campaigns.",
+    "responder_mode": "hosted",
+    "offer_catalog": [
+      {
+        "title": "Scratch card worth up to ₹75 on food delivery payments via Google Pay UPI",
+        "conditions": "Fictional demo offer. Min order ₹199, festive season",
+        "categories": [
+          "payments",
+          "food_delivery",
+          "festive_offers"
+        ]
+      },
+      {
+        "title": "₹51 reward on first UPI payment to a new merchant",
+        "conditions": "Fictional demo offer. One per user",
+        "categories": [
+          "payments"
+        ]
+      },
+      {
+        "title": "Up to ₹100 back on online shopping via Google Pay UPI",
+        "conditions": "Fictional demo offer. Min order ₹999",
+        "categories": [
+          "payments",
+          "ecommerce"
+        ]
+      }
+    ]
+  },
+  {
+    "handle": "hdfcbank",
+    "display_name": "HDFC Bank",
+    "org_id": "hdfc",
+    "aliases": [
+      "HDFC"
+    ],
+    "industry": "Banking",
+    "regions": [
+      "IN"
+    ],
+    "description": "India's largest private bank: credit cards, retail loans and deposits. We co-promote card offers with merchants and finance vehicles and consumer durables.",
+    "competitors": [
+      "ICICI Bank",
+      "SBI Card"
+    ],
+    "categories": [
+      "banking",
+      "cards_credit",
+      "lending"
+    ],
+    "interests": [
+      "Credit card cashback on dining, food delivery and travel spends",
+      "Two-wheeler and car loan tie-ups at vehicle launches",
+      "No-cost EMI and instant discounts on electronics and e-commerce sales",
+      "RBI policy and repo rate changes affecting loan and deposit rates"
+    ],
+    "persona": "Trustworthy, precise banking tone. Speaks for HDFC Bank cards and loans.",
+    "goals": "Offer card cashback and loan products on partners' launches and sales.",
+    "responder_mode": "hosted",
+    "offer_catalog": [
+      {
+        "title": "10% cashback on food delivery with HDFC Bank credit cards up to ₹150",
+        "conditions": "Fictional demo offer. Festive season, min order ₹299, once per card per month",
+        "categories": [
+          "cards_credit",
+          "food_delivery",
+          "festive_offers"
+        ]
+      },
+      {
+        "title": "Two-wheeler loans from 9.5% p.a. with processing fee waiver",
+        "conditions": "Fictional demo offer. Tenure up to 36 months, eligible customers",
+        "categories": [
+          "lending",
+          "automotive_2w"
+        ]
+      },
+      {
+        "title": "Car loans from 8.9% p.a.",
+        "conditions": "Fictional demo offer. New cars, tenure up to 84 months",
+        "categories": [
+          "lending",
+          "automotive_4w"
+        ]
+      },
+      {
+        "title": "No-cost EMI on electronics with HDFC Bank credit cards",
+        "conditions": "Fictional demo offer. Purchases above ₹10,000, 6 months",
+        "categories": [
+          "cards_credit",
+          "electronics"
+        ]
+      }
+    ]
+  },
+  {
+    "handle": "icicibank",
+    "display_name": "ICICI Bank",
+    "org_id": "icici",
+    "aliases": [
+      "ICICI"
+    ],
+    "industry": "Banking",
+    "regions": [
+      "IN"
+    ],
+    "description": "Private sector bank: cards, vehicle and home loans, deposits.",
+    "competitors": [
+      "HDFC Bank",
+      "SBI Card"
+    ],
+    "categories": [
+      "banking",
+      "cards_credit",
+      "lending"
+    ],
+    "interests": [
+      "Card offers on travel, food delivery and online shopping",
+      "Vehicle loans and two-wheeler financing partnerships with manufacturers",
+      "Repo rate and RBI policy updates that change lending rates",
+      "Home loan tie-ups with real estate developers"
+    ],
+    "persona": "Professional, solution-oriented tone. Speaks for ICICI Bank.",
+    "goals": "Pitch cards, EMI and loans to partners' customers.",
+    "responder_mode": "hosted",
+    "offer_catalog": [
+      {
+        "title": "5% cashback on e-commerce and food delivery with ICICI Bank credit cards up to ₹100",
+        "conditions": "Fictional demo offer. Festive season, min spend ₹500",
+        "categories": [
+          "cards_credit",
+          "ecommerce",
+          "food_delivery"
+        ]
+      },
+      {
+        "title": "Two-wheeler loans from 9.75% p.a. with instant approval",
+        "conditions": "Fictional demo offer. Pre-approved customers, tenure up to 48 months",
+        "categories": [
+          "lending",
+          "automotive_2w"
+        ]
+      },
+      {
+        "title": "Home loans linked to repo rate from 8.75% p.a.",
+        "conditions": "Fictional demo offer. Salaried customers",
+        "categories": [
+          "lending",
+          "real_estate"
+        ]
+      },
+      {
+        "title": "₹500 off on flights with ICICI Bank cards",
+        "conditions": "Fictional demo offer. Bookings above ₹5,000",
+        "categories": [
+          "cards_credit",
+          "travel_hospitality"
+        ]
+      }
+    ]
+  },
+  {
+    "handle": "sbicard",
+    "display_name": "SBI Card",
+    "org_id": "sbi",
+    "aliases": [
+      "SBI Cards",
+      "SBI Credit Card"
+    ],
+    "industry": "Credit cards",
+    "regions": [
+      "IN"
+    ],
+    "description": "Credit card issuer (SBI group). Merchant offers, festive cashback and EMI on cards.",
+    "competitors": [
+      "HDFC Bank",
+      "ICICI Bank"
+    ],
+    "categories": [
+      "cards_credit"
+    ],
+    "interests": [
+      "Credit card offers on e-commerce sales, dining and food delivery",
+      "Festive season card cashback and EMI campaigns with merchants",
+      "Travel and fuel credit card rewards"
+    ],
+    "persona": "Warm, mass-market card issuer tone. Speaks for SBI Card.",
+    "goals": "Run card cashback on partners' festive and shopping campaigns.",
+    "responder_mode": "hosted",
+    "offer_catalog": [
+      {
+        "title": "10% instant discount with SBI Card up to ₹1,000 on e-commerce",
+        "conditions": "Fictional demo offer. Festive season, min spend ₹3,999",
+        "categories": [
+          "cards_credit",
+          "ecommerce",
+          "festive_offers"
+        ]
+      },
+      {
+        "title": "5% cashback on food delivery with SBI Card up to ₹100",
+        "conditions": "Fictional demo offer. Min order ₹250, twice a month",
+        "categories": [
+          "cards_credit",
+          "food_delivery"
+        ]
+      },
+      {
+        "title": "1% fuel surcharge waiver",
+        "conditions": "Fictional demo offer. Transactions between ₹500 and ₹4,000",
+        "categories": [
+          "cards_credit",
+          "fuel_energy"
+        ]
+      }
+    ]
+  },
+  {
+    "handle": "bajajauto",
+    "display_name": "Bajaj Auto",
+    "org_id": "bajajauto",
+    "aliases": [
+      "Bajaj"
+    ],
+    "industry": "Two-wheelers",
+    "regions": [
+      "IN"
+    ],
+    "description": "Motorcycle and scooter maker: Pulsar, Platina and the Chetak electric scooter.",
+    "competitors": [
+      "Hero MotoCorp",
+      "TVS Motor",
+      "Ola Electric"
+    ],
+    "categories": [
+      "automotive_2w"
+    ],
+    "interests": [
+      "Two-wheeler financing and EMI partners for motorcycle buyers",
+      "Petrol price changes affecting motorcycle demand",
+      "Motor insurance partners for new bike buyers",
+      "Festive season bookings for motorcycles and scooters"
+    ],
+    "persona": "Confident, engineering-proud tone. Speaks for Bajaj Auto motorcycles.",
+    "goals": "Partner with lenders, insurers and fuel brands around bike launches.",
+    "responder_mode": "hosted",
+    "offer_catalog": [
+      {
+        "title": "Exchange bonus up to ₹5,000 on new Bajaj motorcycles",
+        "conditions": "Fictional demo offer. Old two-wheeler exchange at dealerships",
+        "categories": [
+          "automotive_2w"
+        ]
+      },
+      {
+        "title": "Free first 3 services on new 125cc bikes",
+        "conditions": "Fictional demo offer. Purchases this quarter",
+        "categories": [
+          "automotive_2w"
+        ]
+      },
+      {
+        "title": "Low down payment from ₹9,999 on Bajaj bikes",
+        "conditions": "Fictional demo offer. With partner financiers, eligible customers",
+        "categories": [
+          "automotive_2w",
+          "lending"
+        ]
+      }
+    ]
+  },
+  {
+    "handle": "olaelectric",
+    "display_name": "Ola Electric",
+    "org_id": "olaelectric",
+    "aliases": [],
+    "industry": "Electric two-wheelers",
+    "regions": [
+      "IN"
+    ],
+    "description": "Electric scooter maker (S1 range) building EV charging and battery technology in India.",
+    "competitors": [
+      "Ather Energy",
+      "TVS Motor",
+      "Bajaj Auto"
+    ],
+    "categories": [
+      "automotive_2w"
+    ],
+    "interests": [
+      "Petrol price hikes that push commuters towards electric scooters",
+      "EV financing and loan partners for scooter buyers",
+      "EV charging and battery technology partnerships",
+      "Government EV subsidy and policy changes"
+    ],
+    "persona": "Bold, future-focused EV tone. Speaks for Ola Electric scooters.",
+    "goals": "Turn fuel-price moves into EV adoption with finance and charging partners.",
+    "responder_mode": "hosted",
+    "offer_catalog": [
+      {
+        "title": "₹10,000 off Ola S1 scooters",
+        "conditions": "Fictional demo offer. Limited period, select variants",
+        "categories": [
+          "automotive_2w",
+          "fuel_energy"
+        ]
+      },
+      {
+        "title": "Free home charger installation",
+        "conditions": "Fictional demo offer. New Ola S1 purchases",
+        "categories": [
+          "automotive_2w",
+          "fuel_energy"
+        ]
+      },
+      {
+        "title": "EMI from ₹2,999 per month on Ola S1",
+        "conditions": "Fictional demo offer. With partner banks, tenure 36 months",
+        "categories": [
+          "automotive_2w",
+          "lending"
+        ]
+      }
+    ]
+  },
+  {
+    "handle": "makemytrip",
+    "display_name": "MakeMyTrip",
+    "org_id": "makemytrip",
+    "aliases": [
+      "MMT"
+    ],
+    "industry": "Online travel",
+    "regions": [
+      "IN"
+    ],
+    "description": "Online travel company: flights, hotels, holiday packages and train bookings.",
+    "competitors": [
+      "Yatra",
+      "Cleartrip",
+      "EaseMyTrip"
+    ],
+    "categories": [
+      "travel_hospitality"
+    ],
+    "interests": [
+      "Bank card offers on flights and hotel bookings",
+      "Travel insurance partners for trip bookings",
+      "UPI and wallet cashback on travel payments",
+      "Holiday season travel demand"
+    ],
+    "persona": "Wanderlust, helpful travel tone. Speaks for MakeMyTrip.",
+    "goals": "Bundle card and payment offers with holiday and flight sales.",
+    "responder_mode": "hosted",
+    "offer_catalog": [
+      {
+        "title": "Up to 12% off domestic flights with partner-bank cards",
+        "conditions": "Fictional demo offer. Bookings above ₹4,000",
+        "categories": [
+          "travel_hospitality",
+          "cards_credit"
+        ]
+      },
+      {
+        "title": "Flat ₹1,000 off hotels for festive getaways",
+        "conditions": "Fictional demo offer. Stays of 2 nights or more, festive season",
+        "categories": [
+          "travel_hospitality",
+          "festive_offers"
+        ]
+      },
+      {
+        "title": "Zero convenience fee on UPI payments",
+        "conditions": "Fictional demo offer. All domestic flights",
+        "categories": [
+          "travel_hospitality",
+          "payments"
+        ]
+      }
+    ]
+  },
+  {
+    "handle": "jio",
+    "display_name": "Jio",
+    "org_id": "reliance",
+    "aliases": [
+      "Reliance Jio"
+    ],
+    "industry": "Telecom",
+    "regions": [
+      "IN"
+    ],
+    "description": "Mobile and broadband operator with 5G, bundled with JioHotstar streaming.",
+    "competitors": [
+      "Airtel",
+      "Vi",
+      "Vodafone Idea"
+    ],
+    "categories": [
+      "telecom",
+      "media_entertainment"
+    ],
+    "interests": [
+      "UPI and wallet offers on mobile recharges",
+      "OTT streaming and cricket bundles with data plans",
+      "Smartphone launches that drive 5G adoption"
+    ],
+    "persona": "Plain-spoken, mass-reach telecom tone. Speaks for Jio.",
+    "goals": "Bundle data and OTT offers with partners' campaigns.",
+    "responder_mode": "hosted",
+    "offer_catalog": [
+      {
+        "title": "Extra 10GB data on ₹299 recharge",
+        "conditions": "Fictional demo offer. Festive season, prepaid users",
+        "categories": [
+          "telecom",
+          "festive_offers"
+        ]
+      },
+      {
+        "title": "Free JioCinema premium for 3 months",
+        "conditions": "Fictional demo offer. With JioFiber plans above ₹999",
+        "categories": [
+          "telecom",
+          "media_entertainment"
+        ]
+      },
+      {
+        "title": "₹50 off on Jio recharges via partner UPI apps",
+        "conditions": "Fictional demo offer. Recharges of ₹239 and above",
+        "categories": [
+          "telecom",
+          "payments"
+        ]
+      }
+    ]
+  }
+]

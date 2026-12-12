@@ -1,0 +1,160 @@
+"""Stage 3a — per-candidate features, each in [0, 1] (prior / affinity are centered).
+
+- semantic: calibrated cosine of the best-matching interest (MiniLM cosines are compressed).
+- tags:     strongest tag match: category confidence x follow weight (derived categories already
+            carry source confidence x edge weight); also entity / author follows, named company.
+- prior, affinity: learned in the feedback loop; CENTERED (learned - population mean) so a
+            cold-start agent contributes exactly 0. `ColdStartSignals` until Prompt 6.
+- fatigue:  notifications in the last 24h / daily budget, clamped.
+- mention:  1 if explicitly @mentioned.
+Raw inputs are kept for the explain trace.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass
+from typing import Any, Protocol
+
+from app.enums import SubscriptionKind
+from app.routing.catalog import CandidateProfile
+from app.routing.context import PostContext
+from app.vector.base import OwnerHit
+
+NAMED_ENTITY_CONFIDENCE = 0.9  # the agent's company is named in the post
+
+
+def calibrate(cosine: float, floor: float, ceil: float) -> float:
+    """clamp((cos - floor) / (ceil - floor), 0, 1)."""
+    return min(1.0, max(0.0, (cosine - floor) / (ceil - floor)))
+
+
+class LearnedSignals(Protocol):
+    """Engagement-learned signals (feedback loop). None = no data for this agent."""
+
+    def prior(self, agent_id: str, categories: Sequence[str]) -> tuple[float, float] | None:
+        """(learned engagement rate, population mean) for these categories."""
+        ...
+
+    def affinity(self, agent_id: str, author_id: str) -> tuple[float, float] | None:
+        """(learned affinity for this author, population mean)."""
+        ...
+
+
+class ColdStartSignals:
+    """No learned data yet: prior and affinity contribute exactly 0."""
+
+    def prior(self, agent_id: str, categories: Sequence[str]) -> tuple[float, float] | None:
+        return None
+
+    def affinity(self, agent_id: str, author_id: str) -> tuple[float, float] | None:
+        return None
+
+
+@dataclass(frozen=True)
+class TagMatch:
+    kind: str  # category | entity | author | named
+    value: str
+    confidence: float  # category / entity confidence (derived: source conf x edge weight)
+    follow_weight: float
+    derived: bool = False
+    relation: str | None = None
+    via: str | None = None
+    edge_weight: float | None = None
+    explanation: str | None = None
+
+    @property
+    def strength(self) -> float:
+        return self.confidence * self.follow_weight
+
+
+@dataclass(frozen=True)
+class Features:
+    semantic: float
+    cosine: float | None
+    best_interest_id: str | None
+    best_interest: str | None
+    tags: float
+    tag_match: TagMatch | None
+    prior: float
+    prior_raw: tuple[float, float] | None
+    affinity: float
+    affinity_raw: tuple[float, float] | None
+    fatigue: float
+    recent_notifications: int
+    daily_budget: int
+    mention: float
+
+    def breakdown(self) -> dict[str, Any]:
+        d = asdict(self)
+        d["tag_match"] = asdict(self.tag_match) if self.tag_match else None
+        return d
+
+
+def best_tag_match(post: PostContext, profile: CandidateProfile) -> TagMatch | None:
+    matches: list[TagMatch] = []
+    cats = profile.follows(SubscriptionKind.CATEGORY)
+    for c in post.categories:
+        if c.name in cats:
+            matches.append(
+                TagMatch(
+                    kind="category",
+                    value=c.name,
+                    confidence=c.confidence,
+                    follow_weight=cats[c.name],
+                    derived=c.derived,
+                    relation=c.relation.value if c.relation else None,
+                    via=c.via,
+                    edge_weight=c.edge_weight,
+                    explanation=c.explanation,
+                )
+            )
+    entities = profile.follows(SubscriptionKind.ENTITY)
+    for name in post.entity_names:
+        if name in entities:
+            matches.append(TagMatch("entity", name, 1.0, entities[name]))
+    authors = profile.follows(SubscriptionKind.AUTHOR)
+    if post.author.handle in authors:
+        matches.append(TagMatch("author", post.author.handle, 1.0, authors[post.author.handle]))
+    if profile.agent_id in post.named_agents:
+        surface = post.named_agents[profile.agent_id]
+        matches.append(TagMatch("named", surface, NAMED_ENTITY_CONFIDENCE, 1.0))
+    # Strongest wins; on ties prefer direct over derived (stable order: direct come first).
+    return max(matches, key=lambda m: m.strength, default=None)
+
+
+def _centered(raw: tuple[float, float] | None) -> float:
+    return 0.0 if raw is None else max(-1.0, min(1.0, raw[0] - raw[1]))
+
+
+def compute_features(
+    post: PostContext,
+    profile: CandidateProfile,
+    hit: OwnerHit | None,
+    *,
+    recent_notifications: int,
+    mentioned: bool,
+    signals: LearnedSignals,
+    sim_floor: float,
+    sim_ceil: float,
+) -> Features:
+    match = best_tag_match(post, profile)
+    prior_raw = signals.prior(profile.agent_id, [c.name for c in post.direct_categories])
+    affinity_raw = signals.affinity(profile.agent_id, post.author.agent_id)
+    budget = max(1, profile.daily_budget)
+    return Features(
+        semantic=calibrate(hit.score, sim_floor, sim_ceil) if hit else 0.0,
+        cosine=hit.score if hit else None,
+        best_interest_id=hit.item_id if hit else None,
+        best_interest=profile.interests.get(hit.item_id) if hit else None,
+        tags=match.strength if match else 0.0,
+        tag_match=match,
+        prior=_centered(prior_raw),
+        prior_raw=prior_raw,
+        affinity=_centered(affinity_raw),
+        affinity_raw=affinity_raw,
+        fatigue=min(1.0, recent_notifications / budget),
+        recent_notifications=recent_notifications,
+        daily_budget=budget,
+        mention=1.0 if mentioned else 0.0,
+    )

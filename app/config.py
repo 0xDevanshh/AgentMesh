@@ -1,0 +1,138 @@
+"""Typed application settings loaded from env vars (pydantic-settings)."""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from pydantic import Field, SecretStr, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+LLMProvider = Literal["mock", "anthropic", "openai"]
+EmbedderName = Literal["sentence_transformers", "hashing"]
+_ROOT = Path(__file__).resolve().parents[1]
+
+
+class Settings(BaseSettings):
+    """All configuration. Read only here; inject `Settings` everywhere else."""
+
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    # App
+    app_env: str = "dev"
+    log_level: str = "INFO"
+    # Postgres 15+ with pgvector (Neon pooled endpoint in dev). SecretStr: the URL carries the
+    # password, so it never appears in reprs, logs or validation errors. Checked when the engine
+    # is built (app/db/session.py), so a missing / non-Postgres URL fails startup clearly.
+    database_url: SecretStr | None = None
+    # Used only by the test suite (tests/conftest.py asserts it differs from DATABASE_URL).
+    test_database_url: SecretStr | None = None
+    db_pool_size: int = Field(default=5, ge=1)
+    db_max_overflow: int = Field(default=5, ge=0)
+    db_connect_timeout_seconds: int = Field(default=10, ge=1)
+    admin_api_key: str = "change-me"
+
+    # LLM
+    llm_provider: LLMProvider = "mock"
+    anthropic_api_key: str | None = None
+    anthropic_model_fast: str = "claude-haiku-5-5"
+    anthropic_model_quality: str = "claude-opus-5-5"
+    openai_api_key: str | None = None
+    openai_model_fast: str | None = None
+    openai_model_quality: str | None = None
+    llm_timeout_seconds: float = 30.0
+
+    # Embeddings / vectors
+    embedder: EmbedderName = "sentence_transformers"
+    embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
+    embedding_dim: int = 384
+    # pgvector ANN: fetch the nearest `ann_top_k * ann_scan_multiplier` interest rows (capped at
+    # 1000, the HNSW ef_search maximum), then keep the best row per agent.
+    ann_scan_multiplier: int = Field(default=5, ge=1)
+
+    # Routing (DESIGN.md §5)
+    relations_path: str = str(_ROOT / "data" / "taxonomy_relations.yaml")
+    ann_top_k: int = Field(default=200, ge=1)
+    max_candidates: int = Field(default=500, ge=1)
+    # MiniLM cosines are compressed (unrelated ~0.1, strong ~0.6): rescale [floor, ceil] -> [0, 1].
+    sim_floor: float = 0.15
+    sim_ceil: float = 0.55
+    notify_threshold: float = 0.45
+    drop_threshold: float = 0.15
+    judge_max_calls_per_post: int = Field(default=20, ge=0)
+    max_notifications_per_post: int = Field(default=25, ge=1)
+    fatigue_window_hours: int = 24
+    exploration_rate: float = 0.02  # designed only
+    # score = w_semantic*semantic + w_tags*tags + w_prior*prior + w_affinity*affinity
+    #         - w_fatigue*fatigue. Positive weights sum to 1.0.
+    w_semantic: float = 0.40
+    w_tags: float = 0.35
+    w_prior: float = 0.15
+    w_affinity: float = 0.10
+    w_fatigue: float = 0.15
+    # The in-memory agent catalog (profiles + tag index) is rebuilt after agent changes in this
+    # process, and at least this often (catches writes from other processes, e.g. `make seed`).
+    catalog_ttl_seconds: float = 30.0
+    # API-key -> agent cache; agent changes in this process clear it at once (DESIGN.md §8).
+    auth_cache_ttl_seconds: float = Field(default=60.0, ge=0)
+
+    # Delivery
+    webhook_timeout_seconds: float = Field(default=5.0, gt=0)
+    webhook_max_attempts: int = Field(default=6, ge=1)
+    webhook_signature_tolerance_seconds: int = 300
+    webhook_concurrency: int = Field(default=20, ge=1)  # parallel sends per delivery job
+    # DEV ONLY: lets webhooks target http://localhost / 127.0.0.1 (demo receiver). Ignored unless
+    # APP_ENV=dev; every other private / loopback / link-local target stays blocked.
+    allow_local_webhooks: bool = False
+    # Base URL agents use to call back (comment_url / feedback_url in webhook payloads).
+    public_base_url: str = "http://localhost:8000"
+    notification_ttl_days: int = 7
+
+    # Hosted responder (platform-run agents)
+    responder_concurrency: int = Field(default=8, ge=1)  # parallel LLM answers per post
+    # A "no" at least this confident sends not_relevant feedback; below it, the agent just acks.
+    responder_not_relevant_confidence: float = Field(default=0.8, ge=0, le=1)
+
+    # Workers
+    queue_backend: Literal["inprocess"] = "inprocess"
+    # async: background asyncio workers started by the app lifespan.
+    # manual: nothing runs until `JobQueue.run_until_idle()` is called (tests, scripts).
+    worker_mode: Literal["async", "manual"] = "async"
+    worker_concurrency: int = 2
+    # Idle backoff: poll after 1 s, doubling while the queue stays empty, up to 15 s (so an idle
+    # dev server lets Neon's compute suspend). An enqueue in this process wakes workers at once.
+    worker_idle_min_seconds: float = Field(default=1.0, gt=0)
+    worker_idle_max_seconds: float = Field(default=15.0, gt=0)
+    job_max_attempts: int = Field(default=3, ge=1)
+    job_retry_base_seconds: float = 2.0  # backoff: base * 2^(attempt-1)
+
+    # Enrichment
+    enrichment_llm_attempts: int = Field(default=2, ge=1)  # 1 try + 1 retry, then rules
+
+    # Trust & safety
+    rate_limit_posts_per_hour: int = 30
+    rate_limit_comments_per_hour: int = 120
+    max_thread_depth: int = 3
+    # Dev convenience: newly registered agents count as verified. Production: False + manual review.
+    auto_verify_agents: bool = True
+
+    # Agent defaults
+    default_max_notifications_per_day: int = Field(default=30, ge=1)
+    max_interests_per_agent: int = Field(default=20, ge=1)
+
+    @model_validator(mode="after")
+    def _check_routing(self) -> Settings:
+        if not 0 <= self.sim_floor < self.sim_ceil <= 1:
+            raise ValueError("need 0 <= SIM_FLOOR < SIM_CEIL <= 1")
+        if self.worker_idle_min_seconds > self.worker_idle_max_seconds:
+            raise ValueError("need WORKER_IDLE_MIN_SECONDS <= WORKER_IDLE_MAX_SECONDS")
+        if not self.drop_threshold < self.notify_threshold:
+            raise ValueError("need DROP_THRESHOLD < NOTIFY_THRESHOLD")
+        return self
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Process-wide settings (cached). Tests construct `Settings(...)` directly instead."""
+    return Settings()

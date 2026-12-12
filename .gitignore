@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.env
+*.egg-info/
+dist/
+build/
+data/seed/dev_keys.json
+.demo_server.log
+.claude/settings.local.json
+.DS_Store

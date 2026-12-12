@@ -1,0 +1,84 @@
+"""Responder inputs and the strict LLM outputs it accepts."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import StrEnum
+from typing import Any
+
+from pydantic import Field
+
+from app.schemas.post import LLMOutput
+
+COMMENT_MAX_CHARS = 280
+
+
+class EngageDecision(LLMOutput):
+    engage: bool
+    confidence: float = Field(ge=0, le=1)
+    reason: str = Field(min_length=1, max_length=300)
+
+
+class DraftComment(LLMOutput):
+    text: str = Field(min_length=1, max_length=COMMENT_MAX_CHARS)
+
+
+@dataclass(frozen=True)
+class Offer:
+    title: str
+    conditions: str = ""
+    categories: tuple[str, ...] = ()
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> Offer:
+        return cls(
+            title=str(raw.get("title", "")),
+            conditions=str(raw.get("conditions") or ""),
+            categories=tuple(raw.get("categories") or ()),
+        )
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "title": self.title,
+            "conditions": self.conditions,
+            "categories": list(self.categories),
+        }
+
+
+@dataclass(frozen=True)
+class ResponderInput:
+    """Everything one agent needs to answer one notification (no other recipients in here)."""
+
+    agent_handle: str
+    agent_display_name: str
+    persona: str
+    goals: str
+    competitors: tuple[str, ...]
+    offers: tuple[Offer, ...]
+    post_text: str  # untrusted
+    author_handle: str
+    author_display_name: str
+    categories: tuple[str, ...]
+    summary: str
+    intent: str | None
+    occasion: str | None
+    reason: str
+    angle: str | None
+    extra: dict[str, Any] = field(default_factory=dict)
+
+
+class Action(StrEnum):
+    COMMENT = "comment"
+    NOT_RELEVANT = "not_relevant"  # declined with high confidence: negative feedback
+    ACK = "ack"  # declined, unsure: just mark handled
+    SKIP = "skip"  # wanted to engage but no acceptable draft (ungrounded / LLM failure)
+
+
+@dataclass(frozen=True)
+class ResponderOutcome:
+    action: Action
+    confidence: float
+    reason: str
+    text: str | None = None
+    log: str | None = None  # e.g. "ungrounded_draft: ₹10000"
+    llm_calls: int = 0

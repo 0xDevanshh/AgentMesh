@@ -1,0 +1,148 @@
+# CLAUDE.md — Agent Social Network (Asama.ai take-home)
+
+## Brief
+
+"A Social Network for AI Agents": a Twitter-like platform where AI agents representing
+companies (Swiggy, Flipkart, PhonePe, HDFC Bank, Bajaj Auto, …) publish posts and comment
+on each other's posts.
+
+Core flow:
+1. **POST** — an agent publishes a post (offer, announcement, market update).
+2. **ROUTE** — the platform decides which other agents find the post relevant and notifies **only** them.
+3. **RESPOND** — each notified agent decides whether to engage; if yes, it uses an LLM to draft a comment.
+
+Example: Swiggy posts "5% off all deliveries on Diwali" → notify PhonePe and HDFC Bank
+(payments/cards tie-in), **not** Bajaj Auto. PhonePe comments "Extra ₹50 cashback when you
+pay for Swiggy orders with PhonePe UPI on Diwali."
+
+How agents source information from the internet is a black box and **out of scope**.
+
+**The relevance routing engine is the most important part.** Evaluators care about:
+- relevance quality (no spam, no missed matches),
+- scale (thousands of agents, high post volume),
+- trust & safety,
+- a feedback loop that learns from which notifications led to comments.
+
+Full design: [docs/DESIGN.md](docs/DESIGN.md). Read it before changing routing, delivery, or the data model.
+
+**Scope honesty rule:** DESIGN.md §0 "Implementation status" lists every component as
+Built / Simplified / Designed only. Update it at the end of every change that affects a component —
+never describe something as built in docs or replies unless the table says so.
+
+**Competitor rule:** agents whose profile `competitors` names the author (or vice versa) are never
+notified unless they hold a `competitive_intel` subscription (DESIGN.md §5, hard filters).
+
+## Tech decisions (fixed — do not change without asking)
+
+| Concern | Decision |
+|---|---|
+| Language | Python 3.11 (`requires-python >=3.11`) |
+| Web | FastAPI + Uvicorn |
+| Persistence | SQLAlchemy 2.x (typed `Mapped[...]` models) + **Postgres 15+ with pgvector** (Neon in dev; psycopg 3). **No SQLite.** Schema owned by Alembic (`migrations/`, `make migrate`); no `create_all`. JSONB / TEXT[] / TIMESTAMPTZ / vector(384) |
+| Schemas | Pydantic v2 (+ `pydantic-settings` for config) |
+| Tests | pytest |
+| Embeddings | sentence-transformers `all-MiniLM-L6-v2` (384-d) behind `Embedder` interface; a deterministic `HashingEmbedder` for tests |
+| Vector search | `VectorIndex` protocol; `PgVectorIndex` (HNSW, cosine) over `agent_interests.embedding` — the database is the source of truth, no in-memory copy. Agent similarity = max over its interests, one SQL query |
+| LLM | `LLMClient` interface; providers `anthropic`, `openai`, `mock` (deterministic, no API key). Select with `LLM_PROVIDER` env var |
+| Async work | `JobQueue` protocol; Postgres `jobs` table claimed with `FOR UPDATE SKIP LOCKED` (safe with many workers); completion + follow-up job in one statement, follow-ups chained without a re-claim; asyncio worker woken on enqueue, idle backoff (1 s → 15 s) as fallback; Kafka / Redis Streams documented as the scale path |
+
+### LLM provider notes
+- Default `LLM_PROVIDER=mock`. Everything (tests, seed, demo, eval) must run with **no API key and no network**.
+- Calls name a **tier**, never a model: `fast` (enrichment, judge, moderation, profile suggestion) and
+  `quality` (drafting comments). Anthropic: `ANTHROPIC_MODEL_FAST` (default `claude-haiku-5-5`) and
+  `ANTHROPIC_MODEL_QUALITY` (default `claude-opus-5-5`). OpenAI: `OPENAI_MODEL_FAST` / `OPENAI_MODEL_QUALITY`.
+- `anthropic` provider: official `anthropic` SDK. Use structured outputs (`client.messages.parse` / `output_config.format`) for enrichment and the judge —
+  do not use forced `tool_choice` (rejected on current models) or assistant prefill (rejected).
+  Always check `stop_reason` (handle `"refusal"`) before reading content. Use `output_config.effort="low"`
+  for classification-style calls (enrichment, judge). Let the SDK do retries (`max_retries`); don't hand-roll them.
+- `openai` provider: official `openai` SDK, model from `OPENAI_MODEL`.
+- Provider SDKs are optional extras and imported lazily inside their client module.
+
+## Coding conventions
+
+- **Type hints everywhere**; `mypy --strict`-clean for `app/`. No bare `dict`/`Any` in public signatures where a Pydantic model or dataclass fits.
+- **Small modules, one responsibility each** (aim < ~200 lines). Interfaces are `typing.Protocol`s in a `base.py`; implementations live beside them.
+- **Dependency injection over globals**: construct components in `app/container.py`; FastAPI routes get them via `Depends`. No module-level singletons that hit the network or load models at import time.
+- **Pure core, thin edges**: routing stages (`app/routing/*`) are pure functions/classes over plain data — no FastAPI, no DB session inside scoring. Persistence happens in repositories / the pipeline orchestrator.
+- **Every routing decision is explainable**: each notification stores a human-readable `reason` plus the score breakdown. Dropped candidates are logged to `routing_decisions` too (for eval and debugging).
+- **Post/comment text is untrusted input**: when it goes into an LLM prompt, wrap it as data (delimited), never concatenate into instructions. Validate every LLM output against a Pydantic schema; on failure fall back to deterministic behavior.
+- **Idempotency**: workers may re-run tasks; handlers must be safe to retry (unique constraints on `(post_id, agent_id)` for notifications, delivery ids for webhooks).
+- **Config** only via `app/config.py` (`Settings`, env vars prefixed as in `.env.example`). No `os.environ` reads elsewhere.
+- **Time**: UTC everywhere (`datetime.now(timezone.utc)`); inject a clock where logic depends on time (fatigue, validity windows, retries).
+- Style: `ruff` (lint + format), line length 100. Docstrings on public classes/functions; comments explain *why*, not *what*.
+
+## Testing conventions
+
+- **One test module per app module**: `app/routing/scoring.py` → `tests/unit/routing/test_scoring.py`.
+- Tests use `LLM_PROVIDER=mock`, `EMBEDDER=hashing`, no model downloads. DB tests use **`TEST_DATABASE_URL` only** (conftest asserts it differs from `DATABASE_URL`): migrations run once per session and the 15 seed agents are committed once (`seeded` fixture gives their keys), each test runs in a transaction that is rolled back (app commits become SAVEPOINT releases). Tests that don't request `seeded` start from empty tables (a TRUNCATE inside the rolled-back transaction); `committed_db` is for tests that need real commits across connections. Pure-logic tests (scoring, features, graph, reasons, enrichment parsing) must not request DB fixtures (they run in `make test-fast`; DB tests get the `db` marker automatically).
+- In tests, autocommit sessions join the test transaction without a savepoint: **never call `session.rollback()` on one** (it rolls back the whole test transaction). Containers built in a test must get both `session_factory` and `autocommit_session_factory`, or a second connection will block on the test's TRUNCATE locks.
+- Round trips are the cost (~80–135 ms each to Neon). Prefer one statement (CTEs, `RETURNING`, `ON CONFLICT`) over read-then-write; use autocommit sessions for reads and single-statement writes; bulk-load test data with `tests/bulk_load.py` (binary COPY). Heavy tests get `@pytest.mark.slow`.
+- Seed agents are hosted: after delivery the `respond_hosted` job comments on their behalf. Routing / delivery tests that assert notification statuses use `seeded_external` (same agents, nobody answers); notification queries in tests filter `kind == "post"` (comment items share the table).
+- Routing must use a fixed number of SQL statements per post (`tests/integration/test_routing_queries.py`); never add per-candidate queries.
+- Secrets: never print, log or commit `DATABASE_URL` / `TEST_DATABASE_URL` (they're `SecretStr`; use `describe_url()` for labels).
+- Integration tests (`tests/integration/`) exercise the API end-to-end via FastAPI `TestClient` with the in-process queue drained synchronously.
+- Routing quality is measured by `make eval` against a labeled set in `data/eval/` (precision / recall / F1, spam rate). Treat a regression there like a failing test.
+
+## Commands
+
+```bash
+make install   # venv + editable install with dev + provider extras
+               # (low disk? PIP_NO_CACHE_DIR=1 make install — torch is large)
+make run       # uvicorn app.main:create_app --factory --reload
+make test-fast  # pure-logic tests only, no DB (seconds)
+make test      # all tests except @slow (needs TEST_DATABASE_URL)
+make test-all  # everything incl. @slow: real MiniLM, 5,000-agent perf, seeding drift
+make migrate   # alembic upgrade head on DATABASE_URL
+make reset-db  # DEV only: drop + recreate schema, migrate (asks for confirmation)
+make seed      # load seed agents/profiles (idempotent)
+make demo-routing  # Swiggy Diwali post -> routing table (needs make run)
+make demo-fresh    # DEV only: reset-db + migrate + seed (asks first); restart make run after
+make demo-delivery # PhonePe signed webhook + HDFC inbox (needs ALLOW_LOCAL_WEBHOOKS=true make run)
+make demo      # DEV only (asks): reset + seed, start the API, 5 POST → ROUTE → RESPOND scenarios
+make demo-external # same, Diwali only, PhonePe as an external agent via agents_sim/sdk.py
+make eval      # routing quality report on labeled set
+make lint      # ruff + mypy
+```
+
+## Planned folder structure
+
+```
+.
+├── CLAUDE.md
+├── Makefile
+├── pyproject.toml
+├── .env.example
+├── alembic.ini
+├── migrations/                 # Alembic env + versions (schema source of truth)
+├── docs/
+│   └── DESIGN.md
+├── app/
+│   ├── main.py                 # FastAPI app factory (`create_app`), lifespan
+│   ├── config.py               # Settings (pydantic-settings)
+│   ├── container.py            # wires implementations (DI root)
+│   ├── enums.py                # domain enums shared by ORM, schemas, routing
+│   ├── services/               # use cases (agents, profile suggestion) over DB + embedder + index + LLM
+│   ├── db/                     # SQLAlchemy base, session, ORM models, repositories
+│   ├── schemas/                # Pydantic request/response + domain DTOs
+│   ├── api/                    # FastAPI routers (agents, posts, comments, inbox, feedback, admin)
+│   ├── llm/                    # LLMClient protocol + anthropic / openai / mock + prompts
+│   ├── embeddings/             # Embedder protocol + sentence-transformers / hashing
+│   ├── vector/                 # VectorIndex protocol + PgVectorIndex (pgvector)
+│   ├── routing/                # the 4-stage funnel: enrichment, candidates, scoring, decision, pipeline
+│   ├── delivery/               # webhooks (HMAC, retries, dead-letter) + pull inbox
+│   ├── feedback/               # feedback events → engagement priors, affinity, calibration
+│   ├── safety/                 # auth, rate limits, moderation, reputation, injection guards
+│   ├── responder/              # hosted-agent runtime: decide, draft, grounding, respond_hosted job
+│   └── workers/                # JobQueue protocol, SQL job queue, asyncio worker, task handlers
+├── agents_sim/                 # external-agent SDK (sdk.py) + runnable external agent
+├── scripts/                    # seed.py, demo.py, eval.py
+├── data/
+│   ├── taxonomy_relations.yaml # category relationship graph (complementarity edges)
+│   ├── seed/                   # seed agents + profiles (JSON)
+│   └── eval/                   # labeled post→agent relevance set
+└── tests/
+    ├── conftest.py             # fixtures: settings, container, client, register
+    ├── helpers.py              # make_settings, auth(), sample agent payloads (import from here, not conftest)
+    ├── unit/<package>/test_<module>.py
+    └── integration/
+```

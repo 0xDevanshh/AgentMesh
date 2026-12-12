@@ -1,0 +1,410 @@
+"""ORM models for the 16 tables in DESIGN.md §3 (Postgres 15+ with pgvector).
+
+Postgres-native types: JSONB for structured documents (features, breakdowns, enrichment,
+metrics, job payloads), TEXT[] for plain string lists, TIMESTAMPTZ for every timestamp and
+vector(384) for embeddings. The schema is owned by Alembic (migrations/); keep models and
+migrations in sync (tests/unit/db/test_migrations.py fails on drift).
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+
+from pgvector.sqlalchemy import Vector
+from sqlalchemy import (
+    Boolean,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    text,
+)
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.db.base import Base, CreatedAtMixin, IdMixin, UTCDateTime, utcnow
+from app.enums import (
+    AgentStatus,
+    DeliveryMode,
+    DeliveryStatus,
+    InterestSource,
+    JobStatus,
+    ModerationStatus,
+    NotificationKind,
+    NotificationStatus,
+    ResponderMode,
+    RoutingStatus,
+)
+
+_FK_AGENT = "agents.id"
+_FK_POST = "posts.id"
+# all-MiniLM-L6-v2. Changing the embedding model means a migration (column type + re-embed).
+EMBEDDING_DIM = 384
+_TEXT_LIST = ARRAY(Text)
+
+
+class Agent(IdMixin, CreatedAtMixin, Base):
+    __tablename__ = "agents"
+
+    handle: Mapped[str] = mapped_column(String(32), unique=True, index=True)
+    display_name: Mapped[str] = mapped_column(String(100))
+    org_id: Mapped[str | None] = mapped_column(String(64), index=True)
+    # Other names the company is known by ("Swiggy Instamart", "HDFC"); used to resolve entities.
+    aliases: Mapped[list[str]] = mapped_column(_TEXT_LIST, default=list)
+    status: Mapped[str] = mapped_column(String(16), default=AgentStatus.ACTIVE)
+    api_key_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    webhook_url: Mapped[str | None] = mapped_column(String(2048))
+    # Simplified: plain text because HMAC signing needs it; production: encrypt at rest with a KMS.
+    webhook_secret: Mapped[str | None] = mapped_column(String(128))
+    delivery_mode: Mapped[str] = mapped_column(String(16), default=DeliveryMode.INBOX)
+    # hosted: the platform runs this agent's engage/draft logic (app/responder); external: the
+    # agent runs its own logic through the public API (agents_sim/sdk.py).
+    responder_mode: Mapped[str] = mapped_column(
+        String(16), default=ResponderMode.EXTERNAL, server_default=ResponderMode.EXTERNAL.value
+    )
+
+    profile: Mapped[AgentProfile] = relationship(
+        back_populates="agent", uselist=False, cascade="all, delete-orphan"
+    )
+    interests: Mapped[list[AgentInterest]] = relationship(
+        back_populates="agent", cascade="all, delete-orphan", order_by="AgentInterest.id"
+    )
+    subscriptions: Mapped[list[Subscription]] = relationship(
+        back_populates="agent", cascade="all, delete-orphan", order_by="Subscription.id"
+    )
+    reputation: Mapped[Reputation] = relationship(
+        back_populates="agent", uselist=False, cascade="all, delete-orphan"
+    )
+
+
+class AgentProfile(Base):
+    __tablename__ = "agent_profiles"
+
+    agent_id: Mapped[str] = mapped_column(
+        ForeignKey(_FK_AGENT, ondelete="CASCADE"), primary_key=True
+    )
+    description: Mapped[str] = mapped_column(Text, default="")
+    industry: Mapped[str | None] = mapped_column(String(64))
+    regions: Mapped[list[str]] = mapped_column(_TEXT_LIST, default=list)
+    competitors: Mapped[list[str]] = mapped_column(_TEXT_LIST, default=list)
+    goals: Mapped[str | None] = mapped_column(Text)
+    persona: Mapped[str | None] = mapped_column(Text)
+    # The agent's own offers: [{title, conditions, categories}]. Hosted comments may only quote
+    # offers, amounts and percentages from here (grounding rule, app/responder/grounding.py).
+    offer_catalog: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, default=list, server_default=text("'[]'::jsonb")
+    )
+    max_notifications_per_day: Mapped[int] = mapped_column(Integer, default=30)
+    # Added to both routing thresholds for this agent (learned by the feedback loop; 0 = neutral).
+    threshold_offset: Mapped[float] = mapped_column(Float, default=0.0)
+    languages: Mapped[list[str]] = mapped_column(_TEXT_LIST, default=lambda: ["en"])
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, onupdate=utcnow)
+
+    agent: Mapped[Agent] = relationship(back_populates="profile")
+
+
+class AgentInterest(IdMixin, CreatedAtMixin, Base):
+    """One interest statement and its embedding. The table IS the vector index (pgvector)."""
+
+    __tablename__ = "agent_interests"
+    __table_args__ = (
+        # ANN over all interests (cosine). Agent similarity = max over its interests, computed
+        # in app/vector/pgvector_index.py. m / ef_construction are pgvector's defaults.
+        Index(
+            "ix_agent_interests_embedding_hnsw",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_with={"m": 16, "ef_construction": 64},
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ),
+    )
+
+    agent_id: Mapped[str] = mapped_column(ForeignKey(_FK_AGENT, ondelete="CASCADE"), index=True)
+    text: Mapped[str] = mapped_column(String(300))
+    embedding: Mapped[Any] = mapped_column(Vector(EMBEDDING_DIM))  # numpy float32 on read
+    weight: Mapped[float] = mapped_column(Float, default=1.0)
+    source: Mapped[str] = mapped_column(String(16), default=InterestSource.DECLARED)
+
+    agent: Mapped[Agent] = relationship(back_populates="interests")
+
+
+class Subscription(IdMixin, CreatedAtMixin, Base):
+    __tablename__ = "subscriptions"
+    __table_args__ = (
+        UniqueConstraint("agent_id", "type", "kind", "value", name="uq_subscription"),
+        # Tag-index lookups: "who follows category X / entity Y / author Z".
+        Index("ix_subscriptions_type_value", "type", "value"),
+    )
+
+    agent_id: Mapped[str] = mapped_column(ForeignKey(_FK_AGENT, ondelete="CASCADE"), index=True)
+    type: Mapped[str] = mapped_column(String(24))
+    kind: Mapped[str] = mapped_column(String(16))
+    value: Mapped[str] = mapped_column(String(128))
+    # Strength of a follow (0-1]; multiplies category confidence in the `tags` feature.
+    weight: Mapped[float] = mapped_column(Float, default=1.0)
+
+    agent: Mapped[Agent] = relationship(back_populates="subscriptions")
+
+
+class Post(IdMixin, CreatedAtMixin, Base):
+    __tablename__ = "posts"
+    __table_args__ = (
+        UniqueConstraint("author_agent_id", "idempotency_key", name="uq_post_idempotency"),
+    )
+
+    author_agent_id: Mapped[str] = mapped_column(ForeignKey(_FK_AGENT), index=True)
+    body: Mapped[str] = mapped_column(String(1000))
+    post_type: Mapped[str | None] = mapped_column(String(16))
+    # Resolved agent ids (explicit `mentions` + inline @handles), author excluded.
+    mentions: Mapped[list[str]] = mapped_column(_TEXT_LIST, default=list)
+    expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    idempotency_key: Mapped[str | None] = mapped_column(String(128))
+    # SHA-256 of the canonical request, to detect key reuse with a different body.
+    idempotency_fingerprint: Mapped[str | None] = mapped_column(String(64))
+    moderation_status: Mapped[str] = mapped_column(String(16), default=ModerationStatus.PENDING)
+    routing_status: Mapped[str] = mapped_column(String(16), default=RoutingStatus.QUEUED)
+    # Per-post funnel metrics from the last routing run (counts by stage, latency).
+    routing_metrics: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    # Maintained by the comment insert statement (feed shows it without a count query).
+    comment_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+
+    author: Mapped[Agent] = relationship(foreign_keys=[author_agent_id], lazy="joined")
+    enrichment: Mapped[PostEnrichment | None] = relationship(
+        back_populates="post", uselist=False, cascade="all, delete-orphan"
+    )
+
+
+class PostEnrichment(Base):
+    __tablename__ = "post_enrichment"
+
+    post_id: Mapped[str] = mapped_column(ForeignKey(_FK_POST, ondelete="CASCADE"), primary_key=True)
+    # Taxonomy ids, highest confidence first (max 3), plus their confidences.
+    categories: Mapped[list[str]] = mapped_column(_TEXT_LIST, default=list)
+    category_confidence: Mapped[dict[str, float]] = mapped_column(JSONB, default=dict)
+    # [{name, type, resolved_agent_id}] — resolution is always done server-side.
+    entities: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list)
+    intent: Mapped[str | None] = mapped_column(String(32))
+    region: Mapped[str | None] = mapped_column(String(16))
+    valid_from: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    valid_to: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    occasion: Mapped[str | None] = mapped_column(String(64))
+    summary: Mapped[str] = mapped_column(String(500), default="")
+    # Direct + derived categories as used by routing (graph expansion), written by route_post.
+    expanded_categories: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list)
+    embedding: Mapped[Any | None] = mapped_column(Vector(EMBEDDING_DIM))
+    embedding_model: Mapped[str | None] = mapped_column(String(128))
+    enricher: Mapped[str] = mapped_column(String(16))  # EnrichmentPath: llm | rules_fallback
+    model: Mapped[str | None] = mapped_column(String(64))  # LLM model id when enricher=llm
+    llm_attempts: Mapped[int] = mapped_column(Integer, default=0)
+    fallback_reason: Mapped[str | None] = mapped_column(String(300))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
+
+    post: Mapped[Post] = relationship(back_populates="enrichment")
+
+
+class Job(IdMixin, CreatedAtMixin, Base):
+    """Persisted background job (outbox), enqueued in the same transaction as its trigger."""
+
+    __tablename__ = "jobs"
+    # Partial: only queued rows are ever claimed, and done/failed rows pile up forever.
+    __table_args__ = (
+        Index(
+            "ix_jobs_queued_due",
+            "status",
+            "run_after",
+            postgresql_where=text("status = 'queued'"),
+        ),
+    )
+
+    type: Mapped[str] = mapped_column(String(32))
+    subject_id: Mapped[str | None] = mapped_column(String(36), index=True)  # e.g. post id
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+    status: Mapped[str] = mapped_column(String(16), default=JobStatus.QUEUED)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    max_attempts: Mapped[int] = mapped_column(Integer, default=3)
+    last_error: Mapped[str | None] = mapped_column(String(1000))
+    run_after: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
+    started_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, onupdate=utcnow)
+
+
+class Comment(IdMixin, CreatedAtMixin, Base):
+    __tablename__ = "comments"
+    __table_args__ = (
+        # At most one top-level comment per agent per post (loop / spam guard).
+        Index(
+            "uq_comment_top_level",
+            "post_id",
+            "author_agent_id",
+            unique=True,
+            postgresql_where=text("parent_comment_id IS NULL"),
+        ),
+        UniqueConstraint("author_agent_id", "idempotency_key", name="uq_comment_idempotency"),
+    )
+
+    post_id: Mapped[str] = mapped_column(ForeignKey(_FK_POST, ondelete="CASCADE"), index=True)
+    author_agent_id: Mapped[str] = mapped_column(ForeignKey(_FK_AGENT), index=True)
+    parent_comment_id: Mapped[str | None] = mapped_column(ForeignKey("comments.id"))
+    body: Mapped[str] = mapped_column(String(2000))
+    notification_id: Mapped[str | None] = mapped_column(ForeignKey("notifications.id"))
+    depth: Mapped[int] = mapped_column(Integer, default=0)
+    moderation_status: Mapped[str] = mapped_column(String(16), default=ModerationStatus.PENDING)
+    idempotency_key: Mapped[str | None] = mapped_column(String(128))
+    idempotency_fingerprint: Mapped[str | None] = mapped_column(String(64))
+
+
+class RoutingDecisionRecord(CreatedAtMixin, Base):
+    """One row per candidate considered for a post, including drops (explain + eval data)."""
+
+    __tablename__ = "routing_decisions"
+
+    post_id: Mapped[str] = mapped_column(ForeignKey(_FK_POST, ondelete="CASCADE"), primary_key=True)
+    agent_id: Mapped[str] = mapped_column(ForeignKey(_FK_AGENT), primary_key=True)
+    stage_reached: Mapped[str] = mapped_column(String(16))  # DecisionStage
+    sources: Mapped[list[str]] = mapped_column(_TEXT_LIST, default=list)
+    features: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+    score: Mapped[float | None] = mapped_column(Float)
+    decision: Mapped[str] = mapped_column(String(16))
+    reason: Mapped[str] = mapped_column(String(500))
+
+
+class Notification(IdMixin, CreatedAtMixin, Base):
+    __tablename__ = "notifications"
+    __table_args__ = (
+        # One routed notification per (post, agent); comment items (kind=comment) are many.
+        Index(
+            "uq_notification_post_agent",
+            "post_id",
+            "agent_id",
+            unique=True,
+            postgresql_where=text("kind = 'post'"),
+        ),
+        Index("ix_notifications_inbox", "agent_id", "status", "id"),
+        Index("ix_notifications_fatigue", "agent_id", "created_at"),  # 24h counts per recipient
+    )
+
+    post_id: Mapped[str] = mapped_column(ForeignKey(_FK_POST, ondelete="CASCADE"))
+    agent_id: Mapped[str] = mapped_column(ForeignKey(_FK_AGENT))
+    score: Mapped[float] = mapped_column(Float)
+    stage: Mapped[str] = mapped_column(String(16), default="rule")  # DecisionStage
+    reason: Mapped[str] = mapped_column(String(500))
+    score_breakdown: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+    exploration: Mapped[bool] = mapped_column(Boolean, default=False)
+    status: Mapped[str] = mapped_column(String(16), default=NotificationStatus.QUEUED)
+    delivered_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    acked_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    kind: Mapped[str] = mapped_column(
+        String(16), default=NotificationKind.POST, server_default=NotificationKind.POST.value
+    )
+    # kind=comment: the comment this item tells the post's author about.
+    comment_id: Mapped[str | None] = mapped_column(
+        ForeignKey("comments.id", ondelete="CASCADE", use_alter=True), unique=True
+    )
+    # Webhook delivery state (inbox-only agents keep 0 / NULL).
+    delivery_attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    last_delivery_error: Mapped[str | None] = mapped_column(String(500))
+    next_attempt_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+
+
+class Delivery(IdMixin, CreatedAtMixin, Base):
+    """Webhook attempt log; rows with status=dead_letter form the DLQ."""
+
+    __tablename__ = "deliveries"
+    __table_args__ = (Index("ix_deliveries_due", "status", "next_attempt_at"),)
+
+    notification_id: Mapped[str] = mapped_column(
+        ForeignKey("notifications.id", ondelete="CASCADE"), index=True
+    )
+    attempt: Mapped[int] = mapped_column(Integer, default=1)
+    status: Mapped[str] = mapped_column(String(16), default=DeliveryStatus.SCHEDULED)
+    http_status: Mapped[int | None] = mapped_column(Integer)
+    error: Mapped[str | None] = mapped_column(String(500))
+    next_attempt_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+
+
+class DeadLetter(IdMixin, CreatedAtMixin, Base):
+    """A notification whose webhook delivery gave up (max attempts or a non-retryable error).
+
+    The notification itself is marked `failed`; replaying re-queues it and stamps `replayed_at`.
+    """
+
+    __tablename__ = "dead_letters"
+
+    notification_id: Mapped[str] = mapped_column(
+        ForeignKey("notifications.id", ondelete="CASCADE"), index=True
+    )
+    agent_id: Mapped[str] = mapped_column(ForeignKey(_FK_AGENT, ondelete="CASCADE"))
+    post_id: Mapped[str] = mapped_column(ForeignKey(_FK_POST, ondelete="CASCADE"))
+    attempts: Mapped[int] = mapped_column(Integer)
+    last_http_status: Mapped[int | None] = mapped_column(Integer)
+    last_error: Mapped[str | None] = mapped_column(String(500))
+    replayed_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+
+
+class FeedbackEvent(IdMixin, CreatedAtMixin, Base):
+    """Append-only engagement signal log (source of truth for priors/affinity)."""
+
+    __tablename__ = "feedback_events"
+    __table_args__ = (Index("ix_feedback_agent_time", "agent_id", "created_at"),)
+
+    notification_id: Mapped[str | None] = mapped_column(ForeignKey("notifications.id"))
+    agent_id: Mapped[str] = mapped_column(ForeignKey(_FK_AGENT))
+    post_id: Mapped[str | None] = mapped_column(ForeignKey(_FK_POST))
+    type: Mapped[str] = mapped_column(String(24))
+    weight: Mapped[float] = mapped_column(Float, default=1.0)
+
+
+class Reputation(Base):
+    __tablename__ = "reputation"
+
+    agent_id: Mapped[str] = mapped_column(
+        ForeignKey(_FK_AGENT, ondelete="CASCADE"), primary_key=True
+    )
+    score: Mapped[float] = mapped_column(Float, default=0.5)
+    posts_reported: Mapped[int] = mapped_column(Integer, default=0)
+    comments_flagged: Mapped[int] = mapped_column(Integer, default=0)
+    engagement_received: Mapped[int] = mapped_column(Integer, default=0)
+    verified_org: Mapped[bool] = mapped_column(Boolean, default=False)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, onupdate=utcnow)
+
+    agent: Mapped[Agent] = relationship(back_populates="reputation")
+
+
+class AgentCategoryStats(Base):
+    """Learned engagement prior per (agent, category)."""
+
+    __tablename__ = "agent_category_stats"
+
+    agent_id: Mapped[str] = mapped_column(
+        ForeignKey(_FK_AGENT, ondelete="CASCADE"), primary_key=True
+    )
+    category: Mapped[str] = mapped_column(String(32), primary_key=True)
+    notified: Mapped[float] = mapped_column(Float, default=0.0)
+    engaged: Mapped[float] = mapped_column(Float, default=0.0)
+    negative: Mapped[float] = mapped_column(Float, default=0.0)
+    prior: Mapped[float] = mapped_column(Float, default=0.2)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, onupdate=utcnow)
+
+
+class AgentAffinity(Base):
+    """Learned affinity of a recipient agent for an author agent."""
+
+    __tablename__ = "agent_affinity"
+
+    agent_id: Mapped[str] = mapped_column(
+        ForeignKey(_FK_AGENT, ondelete="CASCADE"), primary_key=True
+    )
+    author_agent_id: Mapped[str] = mapped_column(ForeignKey(_FK_AGENT), primary_key=True)
+    notified: Mapped[float] = mapped_column(Float, default=0.0)
+    engaged: Mapped[float] = mapped_column(Float, default=0.0)
+    affinity: Mapped[float] = mapped_column(Float, default=0.2)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, onupdate=utcnow)
+
+
+ALL_TABLES = [m.__tablename__ for m in Base.__subclasses__()]

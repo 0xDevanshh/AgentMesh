@@ -1,0 +1,263 @@
+"""The routing funnel over plain data: candidates -> filters -> features -> score -> decision.
+
+No ORM and no session: the DB-dependent input (recent notification counts) is injected as a
+callable, and persistence happens in `app/routing/pipeline.py`. Every candidate, including
+filtered and dropped ones, comes back with features, score, decision, stage and reason.
+"""
+
+from __future__ import annotations
+
+import time
+from collections import Counter
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+from app.config import Settings
+from app.enums import Decision, DecisionStage
+from app.routing.angles import deterministic_angle
+from app.routing.candidates import Candidate, CandidateConfig, generate_candidates
+from app.routing.catalog import AgentCatalog
+from app.routing.context import PostContext
+from app.routing.decision import DecisionConfig, Scored, decide
+from app.routing.features import LearnedSignals, compute_features
+from app.routing.filters import FilterContext, apply_hard_filters
+from app.routing.judge import Judge, JudgeInput, JudgeVerdict
+from app.routing.reasons import build_reason, filter_reason
+from app.routing.scoring import Weights, score
+from app.vector.base import OwnerHit, VectorIndex
+
+RecentCounts = Callable[[list[str]], Mapping[str, int]]
+
+
+@dataclass(frozen=True)
+class EngineConfig:
+    top_k: int
+    max_candidates: int
+    sim_floor: float
+    sim_ceil: float
+    weights: Weights
+    decision: DecisionConfig
+
+    @classmethod
+    def from_settings(cls, s: Settings) -> EngineConfig:
+        return cls(
+            top_k=s.ann_top_k,
+            max_candidates=s.max_candidates,
+            sim_floor=s.sim_floor,
+            sim_ceil=s.sim_ceil,
+            weights=Weights.from_settings(s),
+            decision=DecisionConfig(
+                notify_threshold=s.notify_threshold,
+                drop_threshold=s.drop_threshold,
+                judge_max_calls=s.judge_max_calls_per_post,
+                max_per_post=s.max_notifications_per_post,
+            ),
+        )
+
+
+@dataclass(frozen=True)
+class CandidateOutcome:
+    agent_id: str
+    handle: str
+    sources: list[str]
+    decision: Decision
+    stage: DecisionStage
+    score: float
+    reason: str
+    breakdown: dict[str, Any]  # features + contributions + judge, stored as JSON
+    suggested_angle: str | None = None
+
+
+@dataclass
+class RoutingResult:
+    outcomes: list[CandidateOutcome]
+    metrics: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def notified(self) -> list[CandidateOutcome]:
+        return [o for o in self.outcomes if o.decision is Decision.NOTIFY]
+
+
+class RoutingEngine:
+    def __init__(self, judge: Judge, signals: LearnedSignals, cfg: EngineConfig) -> None:
+        self._judge = judge
+        self._signals = signals
+        self.cfg = cfg
+
+    def route(
+        self,
+        post: PostContext,
+        catalog: AgentCatalog,
+        index: VectorIndex,
+        recent_counts: RecentCounts,
+        already_notified: set[str] | None = None,
+    ) -> RoutingResult:
+        cfg, t = self.cfg, time.perf_counter
+        t0 = t()
+        cset = generate_candidates(
+            post,
+            catalog,
+            index,
+            CandidateConfig(
+                top_k=cfg.top_k,
+                max_candidates=cfg.max_candidates,
+                sim_floor=cfg.sim_floor,
+                sim_ceil=cfg.sim_ceil,
+                w_semantic=cfg.weights.semantic,
+                w_tags=cfg.weights.tags,
+            ),
+        )
+        t_cand = t()
+
+        hits: dict[str, OwnerHit] = {
+            c.agent_id: c.ann_hit for c in cset.candidates if c.ann_hit is not None
+        }
+        missing = [c.agent_id for c in cset.candidates if c.agent_id not in hits]
+        hits.update(index.score_owners(post.embedding, missing))
+
+        fctx = FilterContext(now=post.now, already_notified=already_notified or set())
+        post_view = post.to_post_view()
+        passed: list[Candidate] = []
+        filtered: dict[str, tuple[str, str]] = {}
+        for c in cset.candidates:
+            profile = catalog.get(c.agent_id)
+            assert profile is not None  # generate_candidates only yields catalog agents
+            res = apply_hard_filters(
+                post_view, post.author, profile.view, fctx, mentioned=c.mentioned
+            )
+            if res.passed:
+                passed.append(c)
+            else:
+                filtered[c.agent_id] = (res.code or "filtered", res.reason or "")
+        counts = recent_counts([c.agent_id for c in passed]) if passed else {}
+        t_filter = t()
+
+        scored: list[Scored] = []
+        for c in cset.candidates:
+            profile = catalog.get(c.agent_id)
+            assert profile is not None
+            f = compute_features(
+                post,
+                profile,
+                hits.get(c.agent_id),
+                recent_notifications=counts.get(c.agent_id, 0),
+                mentioned=c.mentioned,
+                signals=self._signals,
+                sim_floor=cfg.sim_floor,
+                sim_ceil=cfg.sim_ceil,
+            )
+            scored.append(Scored(c, profile, f, score(f, cfg.weights)))
+        t_feat = t()
+
+        live = [s for s in scored if s.candidate.agent_id not in filtered]
+        judge_time = [0.0]
+
+        def judge_fn(s: Scored) -> JudgeVerdict:
+            start = t()
+            try:
+                return self._judge.judge(JudgeInput(post, s.profile, s.features))
+            finally:
+                judge_time[0] += t() - start
+
+        stats = decide(live, cfg.decision, judge_fn)
+        for s in scored:
+            if s.candidate.agent_id in filtered:
+                s.set(Decision.FILTERED, DecisionStage.FILTER)
+        t_dec = t()
+
+        outcomes = [self._outcome(post, s, filtered.get(s.candidate.agent_id)) for s in scored]
+        outcomes.sort(key=lambda o: (o.decision is Decision.FILTERED, -o.score))
+        metrics = {
+            "post_id": post.post_id,
+            "candidates": len(cset.candidates),
+            "candidates_before_cap": cset.before_cap,
+            "candidates_by_source": cset.by_source,
+            "filtered": dict(Counter(code for code, _ in filtered.values())),
+            "auto_notified": _count(outcomes, Decision.NOTIFY, DecisionStage.RULE),
+            "mention_notified": _count(outcomes, Decision.NOTIFY, DecisionStage.MENTION),
+            "judged": stats.judge_calls,
+            "judge_yes": _count(outcomes, Decision.NOTIFY, DecisionStage.JUDGE),
+            "judge_no": _count(outcomes, Decision.DROP, DecisionStage.JUDGE),
+            "judge_errors": stats.judge_errors,
+            "dropped": sum(o.decision is Decision.DROP for o in outcomes),
+            "notified": sum(o.decision is Decision.NOTIFY for o in outcomes),
+            "latency_ms": {
+                "candidates": ms(t0, t_cand),
+                "filters": ms(t_cand, t_filter),
+                "features": ms(t_filter, t_feat),
+                "decision": ms(t_feat, t_dec),
+                "judge_llm": round(judge_time[0] * 1000, 2),
+                "engine_total": ms(t0, t_dec),
+                "engine_excl_llm": round((t_dec - t0 - judge_time[0]) * 1000, 2),
+            },
+        }
+        return RoutingResult(outcomes=outcomes, metrics=metrics)
+
+    def _outcome(
+        self, post: PostContext, s: Scored, filtered: tuple[str, str] | None
+    ) -> CandidateOutcome:
+        assert s.decision is not None and s.stage is not None
+        d = self.cfg.decision
+        notify_t, drop_t, _ = d.thresholds(s.profile.threshold_offset)
+        if filtered is not None:
+            reason = filter_reason(*filtered)
+        else:
+            reason = build_reason(
+                stage=s.stage,
+                notify=s.decision is Decision.NOTIFY,
+                features=s.features,
+                score=s.total,
+                author_handle=post.author.handle,
+                notify_threshold=notify_t,
+                drop_threshold=drop_t,
+                verdict=s.verdict,
+                max_per_post=d.max_per_post,
+            )
+        breakdown: dict[str, Any] = {
+            "features": s.features.breakdown(),
+            "contributions": s.score.contributions,
+            "thresholds": {
+                "notify": notify_t,
+                "drop": drop_t,
+                "offset": s.profile.threshold_offset,
+            },
+            "judge": s.verdict.model_dump() if s.verdict else None,
+            "judge_model": self._judge.model if s.verdict else None,
+            "judge_error": s.judge_error,
+            "filter": {"code": filtered[0], "reason": filtered[1]} if filtered else None,
+        }
+        return CandidateOutcome(
+            agent_id=s.candidate.agent_id,
+            handle=s.profile.view.handle,
+            sources=s.candidate.sorted_sources(),
+            decision=s.decision,
+            stage=s.stage,
+            score=s.total,
+            reason=reason,
+            breakdown=breakdown,
+            suggested_angle=self._angle(s, post),
+        )
+
+    @staticmethod
+    def _angle(s: Scored, post: PostContext) -> str | None:
+        """Every notification carries an angle: the judge's when it gave one, else the matched
+        relation's template (rule stage, mentions, judge fallbacks)."""
+        if s.decision is not Decision.NOTIFY:
+            return None
+        if s.verdict and s.verdict.relevant and s.verdict.suggested_angle.strip():
+            return s.verdict.suggested_angle.strip()
+        return deterministic_angle(
+            s.features.tag_match,
+            author=post.author.display_name,
+            intent=post.intent,
+            mentioned=s.candidate.agent_id in post.mentions,
+        )
+
+
+def ms(start: float, end: float) -> float:
+    return round((end - start) * 1000, 2)
+
+
+def _count(outcomes: list[CandidateOutcome], d: Decision, stage: DecisionStage) -> int:
+    return sum(o.decision is d and o.stage is stage for o in outcomes)

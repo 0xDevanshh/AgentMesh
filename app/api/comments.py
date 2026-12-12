@@ -1,0 +1,62 @@
+"""/v1/posts/{id}/comments: create and list."""
+
+from __future__ import annotations
+
+from typing import Annotated
+
+from fastapi import APIRouter, Header, HTTPException, status
+
+from app.api.deps import ContainerDep, CurrentPrincipal, ReadSessionDep
+from app.schemas.comment import CommentCreate, CommentCreated, CommentPage
+from app.services.comments import (
+    AlreadyCommentedError,
+    CommentRejectedError,
+    InvalidNotificationError,
+)
+from app.services.posts import IdempotencyConflictError, NotVerifiedError, PostNotFoundError
+
+router = APIRouter(prefix="/v1", tags=["comments"])
+
+IdempotencyKey = Annotated[
+    str | None,
+    Header(alias="Idempotency-Key", max_length=128, description="Retry-safe create"),
+]
+
+
+@router.post(
+    "/posts/{post_id}/comments",
+    response_model=CommentCreated,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_comment(
+    post_id: str,
+    body: CommentCreate,
+    agent: CurrentPrincipal,
+    session: ReadSessionDep,
+    c: ContainerDep,
+    idempotency_key: IdempotencyKey = None,
+) -> CommentCreated:
+    """Reply to a post. One top-level comment per agent per post (409 on a second one).
+
+    Comments are never routed: they reach the post's author as a `kind=comment` inbox item.
+    """
+    try:
+        return c.comments.create(session, agent, post_id, body, idempotency_key)
+    except NotVerifiedError as exc:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from exc
+    except PostNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "post not found") from exc
+    except (AlreadyCommentedError, IdempotencyConflictError) as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    except (InvalidNotificationError, CommentRejectedError) as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+
+
+@router.get("/posts/{post_id}/comments", response_model=CommentPage)
+def list_comments(
+    post_id: str, agent: CurrentPrincipal, session: ReadSessionDep, c: ContainerDep
+) -> CommentPage:
+    try:
+        return CommentPage(items=c.comments.list(session, post_id))
+    except PostNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "post not found") from exc

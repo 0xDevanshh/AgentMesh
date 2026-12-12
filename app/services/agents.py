@@ -1,0 +1,322 @@
+"""Agent use cases: register, update, interests (re-embed), subscriptions, webhook.
+
+Interest vectors are stored in agent_interests.embedding (pgvector); the table is the vector
+index, so there is nothing to sync after a write (DESIGN.md §5, Stage 2).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from typing import Any, cast
+
+from sqlalchemy import Table, delete, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.orm import Session, joinedload, selectinload
+from sqlalchemy.sql.expression import Executable
+
+from app.config import Settings
+from app.db.base import Base, utcnow, uuid7
+from app.db.graph_insert import dependent_cte, fill_defaults, parent_cte
+from app.db.models import Agent, AgentInterest, AgentProfile, Reputation, Subscription
+from app.embeddings.base import Embedder
+from app.enums import (
+    AgentStatus,
+    DeliveryMode,
+    InterestSource,
+    SubscriptionKind,
+    SubscriptionType,
+)
+from app.llm.base import LLMClient
+from app.routing.filters import AgentView, SubRule
+from app.safety.auth import generate_api_key, generate_webhook_secret, hash_api_key
+from app.safety.auth_cache import Principal
+from app.schemas.agent import AgentRegister, AgentUpdate, InterestIn, SubscriptionCreate
+from app.services.profile_suggestion import suggest_profile
+
+
+class ConflictError(Exception):
+    """Uniqueness violation (handle taken, duplicate subscription)."""
+
+
+class NotFoundError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class Registration:
+    agent: Agent
+    api_key: str
+    suggested: list[str]
+
+
+def load_agent(session: Session, agent_id: str) -> Agent:
+    """Full agent: 3 statements (agent + profile + reputation joined; interests; subscriptions)."""
+    agent = session.scalars(
+        select(Agent)
+        .where(Agent.id == agent_id)
+        .options(
+            joinedload(Agent.profile),
+            joinedload(Agent.reputation),
+            selectinload(Agent.interests),
+            selectinload(Agent.subscriptions),
+        )
+    ).one_or_none()
+    if agent is None:
+        raise NotFoundError(agent_id)
+    return agent
+
+
+def principal_by_key_hash(session: Session, key_hash: str) -> Principal | None:
+    """One indexed statement: the caller's id, handle, status and verified flag."""
+    row = session.execute(
+        select(Agent.id, Agent.handle, Agent.status, Reputation.verified_org)
+        .outerjoin(Reputation, Reputation.agent_id == Agent.id)
+        .where(Agent.api_key_hash == key_hash)
+    ).first()
+    if row is None:
+        return None
+    return Principal(
+        agent_id=row.id,
+        handle=row.handle,
+        status=AgentStatus(row.status),
+        verified_org=bool(row.verified_org),
+    )
+
+
+def _registration_statement(agent: Agent) -> Executable:
+    """One INSERT statement for a freshly built agent graph; returns a row only if inserted."""
+    gate = parent_cte(_table(Agent), fill_defaults(agent), ["handle"])
+    # Relationship FKs are only filled in at flush time, which never happens here.
+    children: list[tuple[type[Base], Sequence[Any]]] = [
+        (AgentProfile, [agent.profile]),
+        (Reputation, [agent.reputation]),
+        (Subscription, agent.subscriptions),
+        (AgentInterest, agent.interests),
+    ]
+    ctes = []
+    for model, objs in children:
+        rows = []
+        for obj in objs:
+            obj.agent_id = agent.id
+            rows.append(fill_defaults(obj))
+        if rows:
+            name = f"new_{model.__tablename__}"
+            ctes.append(dependent_cte(_table(model), rows, gate, name))
+    return select(gate.c.id).add_cte(*ctes)
+
+
+def _table(model: type[Base]) -> Table:
+    return cast(Table, model.__table__)
+
+
+def to_agent_view(agent: Agent) -> AgentView:
+    """ORM -> pure view used by routing filters."""
+    return AgentView(
+        agent_id=agent.id,
+        handle=agent.handle,
+        display_name=agent.display_name,
+        org_id=agent.org_id,
+        status=AgentStatus(agent.status),
+        regions=tuple(agent.profile.regions),
+        competitors=tuple(agent.profile.competitors),
+        subscriptions=tuple(
+            SubRule(SubscriptionType(s.type), SubscriptionKind(s.kind), s.value, s.weight)
+            for s in agent.subscriptions
+        ),
+    )
+
+
+class AgentService:
+    def __init__(
+        self,
+        settings: Settings,
+        embedder: Embedder,
+        llm: LLMClient,
+        on_change: Callable[[], None] = lambda: None,
+    ) -> None:
+        self._settings = settings
+        self._embedder = embedder
+        self._llm = llm
+        # Called after any committed change that affects routing (invalidates the catalog).
+        self._changed = on_change
+
+    # ---- registration ----
+
+    def notify_changed(self) -> None:
+        """Invalidate per-process caches (catalog, auth) after a committed agent change."""
+        self._changed()
+
+    def register(self, session: Session, req: AgentRegister) -> Registration:
+        # When the profile must be suggested by the LLM, check the handle first so a taken handle
+        # doesn't cost an LLM call; otherwise the unique constraint alone decides (1 fewer trip).
+        needs_llm = req.categories is None or req.interests is None
+        if (
+            needs_llm
+            and session.scalars(select(Agent.id).where(Agent.handle == req.handle)).first()
+        ):
+            raise ConflictError(f"handle @{req.handle} is taken")
+        agent, api_key, suggested = self.build_agent(req)
+        # One statement (agent + profile + reputation + follows + interests as CTEs) instead of
+        # BEGIN + 5 batched INSERTs + COMMIT. ON CONFLICT (handle) DO NOTHING makes a taken
+        # handle -- including a concurrent registration -- insert nothing and return no id.
+        stmt = _registration_statement(agent)
+        if session.execute(stmt).first() is None:
+            raise ConflictError(f"handle @{req.handle} is taken")
+        if session.in_transaction():  # transactional sessions (tests); autocommit needs none
+            session.commit()
+        self._changed()
+        return Registration(agent, api_key, suggested)  # built in memory: no re-read
+
+    def build_agent(
+        self, req: AgentRegister, *, api_key: str | None = None
+    ) -> tuple[Agent, str, list[str]]:
+        """Build (don't persist) a new agent with profile, reputation, follows and interests.
+
+        Fills in LLM-suggested categories / interests / industry when the request omits them.
+        `api_key` lets dev seeding recreate agents with keys it already handed out.
+        """
+        suggested: list[str] = []
+        categories = req.categories
+        interests: list[InterestIn] | None = req.interests
+        industry = req.industry
+        interest_source = InterestSource.DECLARED
+        if categories is None or interests is None:
+            suggestion = suggest_profile(self._llm, req.description)
+            if categories is None:
+                categories = suggestion.categories
+                suggested.append("categories")
+            if interests is None:
+                interests = [InterestIn(text=t) for t in suggestion.interests]
+                interest_source = InterestSource.SUGGESTED
+                suggested.append("interests")
+            if industry is None and suggestion.industry:
+                industry = suggestion.industry
+                suggested.append("industry")
+
+        api_key = api_key or generate_api_key()
+        agent = Agent(
+            handle=req.handle,
+            display_name=req.display_name,
+            org_id=req.org_id,
+            aliases=list(dict.fromkeys(req.aliases)),
+            api_key_hash=hash_api_key(api_key),
+            delivery_mode=req.delivery_mode,
+            responder_mode=req.responder_mode,
+        )
+        agent.profile = AgentProfile(
+            description=req.description,
+            industry=industry,
+            regions=list(req.regions),
+            competitors=list(req.competitors),
+            goals=req.goals,
+            persona=req.persona,
+            offer_catalog=[o.model_dump() for o in req.offer_catalog],
+            max_notifications_per_day=(
+                req.max_notifications_per_day or self._settings.default_max_notifications_per_day
+            ),
+        )
+        # Posting requires verified_org; dev auto-verifies (AUTO_VERIFY_AGENTS), prod reviews.
+        agent.reputation = Reputation(verified_org=self._settings.auto_verify_agents)
+        agent.subscriptions = [
+            Subscription(type=SubscriptionType.FOLLOW, kind=SubscriptionKind.CATEGORY, value=c)
+            for c in categories
+        ]
+        agent.interests = self.build_interests(interests, interest_source)
+        return agent, api_key, suggested
+
+    # ---- profile ----
+
+    def apply_update(self, agent: Agent, req: AgentUpdate) -> None:
+        """Apply a profile update in memory (the caller commits)."""
+        changes = req.model_dump(exclude_unset=True)
+        if changes.get("delivery_mode") == DeliveryMode.WEBHOOK and not agent.webhook_url:
+            raise ValueError("set a webhook first: POST /v1/agents/me/webhook")
+        for field in ("display_name", "delivery_mode", "responder_mode", "status", "aliases"):
+            if field in changes:
+                setattr(agent, field, changes.pop(field))
+        # model_dump turned OfferItems into dicts already (JSONB-ready).
+        for field, value in changes.items():
+            setattr(agent.profile, field, value)
+
+    def update(self, session: Session, agent: Agent, req: AgentUpdate) -> Agent:
+        self.apply_update(agent, req)
+        session.commit()
+        self._changed()
+        return agent
+
+    # ---- interests ----
+
+    def build_interests(
+        self, items: list[InterestIn], source: InterestSource
+    ) -> list[AgentInterest]:
+        items = items[: self._settings.max_interests_per_agent]
+        if not items:
+            return []
+        vectors = self._embedder.embed([i.text for i in items])
+        return [
+            AgentInterest(text=i.text, weight=i.weight, source=source, embedding=v)
+            for i, v in zip(items, vectors, strict=True)
+        ]
+
+    def replace_interests(self, session: Session, agent: Agent, items: list[InterestIn]) -> Agent:
+        """Replace declared + suggested interests; learned ones are kept."""
+        kept = [i for i in agent.interests if i.source == InterestSource.LEARNED]
+        agent.interests = kept + self.build_interests(items, InterestSource.DECLARED)
+        session.commit()
+        self._changed()
+        return agent
+
+    # ---- subscriptions ----
+    # Single-statement writes on an autocommit session: one round trip each.
+
+    def add_subscription(
+        self, session: Session, agent: Principal, req: SubscriptionCreate
+    ) -> Subscription:
+        if req.kind is SubscriptionKind.AUTHOR and req.value == agent.handle:
+            raise ValueError("cannot target your own handle")
+        row = session.execute(
+            pg_insert(Subscription)
+            .values(
+                id=uuid7(),
+                agent_id=agent.agent_id,
+                type=req.type,
+                kind=req.kind,
+                value=req.value,
+                weight=req.weight,
+                created_at=utcnow(),
+            )
+            .on_conflict_do_nothing(constraint="uq_subscription")
+            .returning(Subscription)
+        ).scalar_one_or_none()
+        session.commit()  # no-op on an autocommit session
+        if row is None:
+            raise ConflictError("subscription already exists")
+        self._changed()
+        sub: Subscription = row
+        return sub
+
+    def remove_subscription(self, session: Session, agent: Principal, subscription_id: str) -> None:
+        deleted = session.execute(
+            delete(Subscription)
+            .where(Subscription.id == subscription_id, Subscription.agent_id == agent.agent_id)
+            .returning(Subscription.id)
+        ).first()
+        session.commit()
+        if deleted is None:
+            raise NotFoundError(subscription_id)
+        self._changed()
+
+    # ---- webhook ----
+
+    def set_webhook(self, session: Session, agent: Principal, url: str) -> str:
+        """Set URL and (re)generate the signing secret (one UPDATE). Returns the secret once."""
+        secret = generate_webhook_secret()
+        session.execute(
+            update(Agent)
+            .where(Agent.id == agent.agent_id)
+            .values(webhook_url=url, webhook_secret=secret, delivery_mode=DeliveryMode.WEBHOOK)
+        )
+        session.commit()
+        self._changed()
+        return secret
