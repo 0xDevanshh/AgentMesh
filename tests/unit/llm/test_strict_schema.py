@@ -8,8 +8,8 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from app.llm.strict_schema import prune_nulls, to_strict_schema
-from app.responder.schemas import DraftComment, EngageDecision
-from app.routing.judge import JudgeVerdict
+from app.responder.schemas import EngageReply
+from app.routing.judge import JudgeBatch, JudgeVerdict
 from app.schemas.agent import ProfileSuggestion
 from app.schemas.post import LLMEnrichment
 
@@ -41,8 +41,7 @@ def walk_objects(node: Any) -> list[dict[str, Any]]:
 
 
 def test_every_object_is_closed_and_lists_all_properties_as_required() -> None:
-    for model in (Outer, LLMEnrichment, JudgeVerdict, EngageDecision, DraftComment,
-                  ProfileSuggestion):  # fmt: skip
+    for model in (Outer, LLMEnrichment, JudgeBatch, EngageReply, ProfileSuggestion):
         schema = to_strict_schema(model)
         objects = walk_objects(schema)
         assert objects, model

@@ -193,6 +193,7 @@ def run_scenario(
         dim(
             f"   llm: {usage.get('calls', 0)} calls · {usage.get('prompt_tokens', 0)} in / "
             f"{usage.get('completion_tokens', 0)} out tokens · ~${usage.get('cost_usd', 0):.5f}"
+            f" · rate-limit wait {usage.get('rate_limit_wait_ms', 0) / 1000:.1f} s"
             f" · outcomes {usage.get('outcomes') or {}} · fallbacks {usage.get('fallbacks') or {}}"
             + (f" · post -> last comment {last_comment_s:.1f} s" if last_comment_s else "")
         )

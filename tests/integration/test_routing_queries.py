@@ -127,13 +127,14 @@ def test_routing_query_count_is_independent_of_candidates(
     # load (+ pgvector settings), ANN, exact scores, fatigue, combined write
     assert large["queries"] <= 5
     # The whole chain on the test connection: claim 1 + moderate 1 + enrich 2 + route 5 +
-    # deliver 2 + respond 2 = 13, plus the test's SAVEPOINT/RELEASE around route's transaction
-    # (BEGIN/COMMIT in production) and the final empty claim that ends the drain. (No webhooks or
-    # hosted agents here: deliver and respond each read, find nothing, and complete.)
+    # deliver 2 + respond 2 = 13, plus route's two transactions (SAVEPOINT/RELEASE twice here,
+    # BEGIN/COMMIT twice in production: the read transaction ends before the judge's LLM call,
+    # the combined write gets its own) and the final empty claim that ends the drain. (No
+    # webhooks or hosted agents here: deliver and respond each read, find nothing, and complete.)
     assert large["chain_statements"] == small["chain_statements"] == CHAIN, (small, large)
 
 
-CHAIN = 16  # statements for the whole chain when deliver / respond have nothing to do
+CHAIN = 18  # statements for the whole chain when deliver / respond have nothing to do
 
 
 def test_delivery_job_round_trips_with_six_webhook_recipients(

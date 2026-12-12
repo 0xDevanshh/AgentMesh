@@ -217,3 +217,14 @@ def _match_text(match: Mapping[str, Any]) -> str:
 
 def _no(reason: str) -> dict[str, Any]:
     return {"relevant": False, "confidence": 0.7, "reason": reason[:300], "suggested_angle": ""}
+
+
+def judge_batch(data: Mapping[str, Any]) -> dict[str, Any]:
+    """The batched judge task: the single-candidate rule above, once per candidate."""
+    shared = {k: v for k, v in data.items() if k != "candidates"}
+    return {
+        "verdicts": [
+            {"agent_handle": c["agent_handle"], **judge_relevance({**shared, **c})}
+            for c in data.get("candidates", [])
+        ]
+    }

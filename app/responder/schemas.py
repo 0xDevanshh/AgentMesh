@@ -8,19 +8,19 @@ from typing import Any
 
 from pydantic import Field
 
+from app.routing.taxonomy import is_occasion
 from app.schemas.post import LLMOutput
 
 COMMENT_MAX_CHARS = 280
 
 
-class EngageDecision(LLMOutput):
+class EngageReply(LLMOutput):
+    """One call: decide and (if engaging) write the comment."""
+
     engage: bool
     confidence: float = Field(ge=0, le=1)
     reason: str = Field(min_length=1, max_length=300)
-
-
-class DraftComment(LLMOutput):
-    comment: str = Field(min_length=1, max_length=COMMENT_MAX_CHARS)
+    comment: str | None = Field(default=None, max_length=COMMENT_MAX_CHARS)
 
 
 @dataclass(frozen=True)
@@ -75,9 +75,16 @@ class ResponderInput:
         return bool(names & {self.author_handle.lower(), self.author_display_name.lower()})
 
     def matching_offers(self) -> tuple[Offer, ...]:
-        """Catalog offers tagged with at least one of the post's direct or derived categories."""
-        post = set(self.categories) | set(self.related_categories)
-        return tuple(o for o in self.offers if post.intersection(o.categories))
+        """Catalog offers tagged with at least one of the post's direct or derived categories.
+
+        Occasion categories (festive_offers) don't count on either side: both running Diwali
+        offers is not a tie-in."""
+        post = {c for c in self.categories if not is_occasion(c)} | set(self.related_categories)
+        return tuple(
+            o
+            for o in self.offers
+            if post.intersection(c for c in o.categories if not is_occasion(c))
+        )
 
 
 class Action(StrEnum):

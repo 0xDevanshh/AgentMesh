@@ -284,6 +284,7 @@ class PostService:
                     model=e.model,
                     llm_attempts=e.llm_attempts,
                     fallback_reason=e.fallback_reason,
+                    category_sources=dict(e.category_sources or {}),
                     created_at=e.created_at,
                 )
             jobs = None

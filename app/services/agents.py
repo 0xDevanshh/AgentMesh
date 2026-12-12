@@ -156,6 +156,8 @@ class AgentService:
             and session.scalars(select(Agent.id).where(Agent.handle == req.handle)).first()
         ):
             raise ConflictError(f"handle @{req.handle} is taken")
+        if needs_llm and session.in_transaction():
+            session.commit()  # release the connection: none may be held across the LLM call
         agent, api_key, suggested = self.build_agent(req)
         # One statement (agent + profile + reputation + follows + interests as CTEs) instead of
         # BEGIN + 5 batched INSERTs + COMMIT. ON CONFLICT (handle) DO NOTHING makes a taken

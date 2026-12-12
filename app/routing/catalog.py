@@ -23,6 +23,7 @@ class CandidateProfile:
     daily_budget: int = 30
     threshold_offset: float = 0.0
     aliases: tuple[str, ...] = ()  # for entity resolution (AgentDirectory)
+    offer_titles: tuple[str, ...] = ()  # catalog offer titles: lets the judge check a real action
 
     @property
     def agent_id(self) -> str:

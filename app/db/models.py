@@ -201,6 +201,10 @@ class PostEnrichment(Base):
     model: Mapped[str | None] = mapped_column(String(64))  # LLM model id when enricher=llm
     llm_attempts: Mapped[int] = mapped_column(Integer, default=0)
     fallback_reason: Mapped[str | None] = mapped_column(String(300))
+    # category -> where it came from: llm | rules | author_context (see enrichment.py)
+    category_sources: Mapped[dict[str, str]] = mapped_column(
+        JSONB, default=dict, server_default=text("'{}'::jsonb")
+    )
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
 
     post: Mapped[Post] = relationship(back_populates="enrichment")

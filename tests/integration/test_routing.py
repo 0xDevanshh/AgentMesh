@@ -65,6 +65,11 @@ def test_swiggy_diwali_offer_reaches_payment_and_card_partners(
     assert r.notified <= {"phonepe", "paytm", "googlepay", "hdfcbank", "icicibank", "sbicard"}
     assert "bajajauto" not in r.notified
     assert "zomato" not in r.notified
+    # Occasions are modifiers: marketplaces that only share the Diwali season are not partners.
+    assert not {"makemytrip", "flipkart", "myntra", "amazonindia"} & r.notified
+    for handle in ("makemytrip", "flipkart"):
+        if handle in r.by:
+            assert r.by[handle]["stage"] in {"occasion_only", "rule", "judge"}, r.by[handle]
     assert r.by["zomato"]["decision"] == "filtered"
     assert r.by["zomato"]["features"]["filter"]["code"] == "competitor_of_author"
     assert r.relation("phonepe") == "payment_partner"
@@ -231,3 +236,24 @@ def test_rerouting_is_a_no_op(
         rows = list(s.scalars(select(Notification).where(
             Notification.post_id == pid, Notification.kind == "post")))  # fmt: skip
     assert len(rows) == len({n.agent_id for n in rows}) > 0
+
+
+def test_occasion_only_candidates_are_dropped_with_their_own_stage(
+    route: Callable[..., Routed],
+) -> None:
+    r = route("swiggy", DIWALI, "offer")
+    occasion = {h for h, c in r.by.items() if c["stage"] == "occasion_only"}
+    assert occasion, "expected marketplaces matched only via festive_offers"
+    for h in occasion:
+        assert r.by[h]["decision"] == "drop"
+        assert r.by[h]["features"]["features"]["tag_match"] is None or (
+            "festive_offers" in str(r.by[h]["features"]["features"]["tag_match"])
+        )
+
+
+def test_swiggy_diwali_enrichment_always_includes_food_delivery(
+    route: Callable[..., Routed],
+) -> None:
+    r = route("swiggy", DIWALI, "offer")
+    direct = {c["name"] for c in r.trace["categories"] if not c["derived"]}
+    assert "food_delivery" in direct

@@ -98,7 +98,7 @@ class PostPipeline:
             expires_at=post.expires_at,
             directory=catalog.directory(),
         )
-        # The LLM call happens with no transaction open and nothing locked.
+        ctx.release()  # the LLM call runs with no transaction or connection held
         outcome = self._enricher.enrich(inp)
         data = outcome.data
         values: dict[str, Any] = {
@@ -117,6 +117,7 @@ class PostPipeline:
             "model": outcome.model,
             "llm_attempts": outcome.llm_attempts,
             "fallback_reason": outcome.fallback_reason,
+            "category_sources": outcome.category_sources,
             "created_at": utcnow(),
         }
         upsert = pg_insert(PostEnrichment).values(post_id=post_id, **values)

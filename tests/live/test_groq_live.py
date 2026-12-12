@@ -2,7 +2,8 @@
 
 Run with `make test-live` (RUN_LIVE=1). Skipped unless RUN_LIVE=1 and GROQ_API_KEY is set in the
 environment or .env. They check the strict json_schema contract end to end on the real models:
-Diwali enrichment (fast tier), one judge call (fast tier), one grounded draft (quality tier).
+Diwali enrichment (fast tier), one batched judge call (fast tier), one grounded reply (quality
+tier).
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ from app.responder.responder import Responder
 from app.responder.schemas import Action, Offer, ResponderInput
 from app.routing.enrichment import Enricher
 from app.routing.features import Features, TagMatch
-from app.routing.judge import Judge, JudgeInput
+from app.routing.judge import Judge, JudgeItem
 from app.routing.rules_enricher import EnrichmentInput
 from tests.unit.routing.routing_fixtures import post, profile
 
@@ -58,7 +59,7 @@ def test_live_enrichment_of_the_diwali_post(llm: LLMClient) -> None:
     assert out.data.intent.value == "offer_discount"
 
 
-def test_live_judge_accepts_a_payments_partner(llm: LLMClient) -> None:
+def test_live_batched_judge_keeps_partners_and_rejects_seasonality(llm: LLMClient) -> None:
     match = TagMatch(
         kind="category",
         value="payments",
@@ -77,9 +78,23 @@ def test_live_judge_accepts_a_payments_partner(llm: LLMClient) -> None:
         follows=("payments",),
         interests={"i-phonepe": "UPI cashback partnerships with merchants"},
     )
-    verdict = Judge(llm).judge(JudgeInput(post(), phonepe, features))
-    assert verdict.relevant
-    assert verdict.reason
+    makemytrip = profile(
+        "makemytrip",
+        follows=("travel",),
+        interests={"i-mmt": "Festive flight and hotel sales"},
+    )
+    festive = TagMatch(
+        kind="category", value="festive_offers", confidence=0.7, follow_weight=1.0,
+        derived=False, relation=None, via=None, edge_weight=None, explanation=None,
+    )  # fmt: skip
+    mmt_features = Features(0.3, 0.2, "i-mmt", "Festive flight and hotel sales",
+                            0.5, festive, 0.0, None, 0.0, None, 0.0, 0, 30, 0.0)  # fmt: skip
+    verdicts = Judge(llm).judge_batch(
+        post(), [JudgeItem(phonepe, features), JudgeItem(makemytrip, mmt_features)]
+    )
+    assert set(verdicts) == {phonepe.agent_id, makemytrip.agent_id}
+    assert verdicts[phonepe.agent_id].relevant and verdicts[phonepe.agent_id].reason
+    assert not verdicts[makemytrip.agent_id].relevant  # shared seasonality is not relevance
 
 
 def test_live_grounded_draft(llm: LLMClient) -> None:
@@ -105,4 +120,4 @@ def test_live_grounded_draft(llm: LLMClient) -> None:
     out = Responder(llm).respond(inp)
     assert out.action is Action.COMMENT, out
     assert out.text and len(out.text) <= 280
-    assert ungrounded(out.text, inp.offers) == []
+    assert ungrounded(out.text, inp.offers, DIWALI, ("Swiggy", "swiggy")) == []

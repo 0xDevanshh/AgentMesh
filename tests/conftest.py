@@ -50,6 +50,7 @@ from tests.helpers import (
     get_test_database_url,
     make_settings,
 )
+from tests.session_guard import GuardedMockLLM, SessionTracker
 from tests.webhook_fakes import FakeReceiver, FakeResolver
 
 DB_FIXTURES = {"pg_engine", "db_conn", "session_factory", "committed_db", "container", "client"}
@@ -181,8 +182,17 @@ def settings() -> Settings:
 
 
 @pytest.fixture
-def mock_llm() -> MockLLM:
-    return MockLLM()
+def mock_llm() -> Iterator[MockLLM]:
+    """The mock LLM, guarded: the test fails if the LLM is called while any ORM session holds a
+    database transaction (no transaction may stay open across an external call)."""
+    tracker = SessionTracker()
+    tracker.install()
+    llm = GuardedMockLLM(tracker)
+    try:
+        yield llm
+    finally:
+        tracker.remove()
+    assert not llm.violations, "\n".join(llm.violations)
 
 
 @pytest.fixture

@@ -9,6 +9,10 @@ every round trip counts:
 - Two session factories share one pool: `transactional` (BEGIN ... COMMIT, for multi-statement
   writes) and `autocommit` (each statement is its own transaction: no BEGIN/COMMIT round trips;
   used for reads and for writes composed into a single statement).
+- No transaction or checked-out connection may be held across an external call (LLM, webhook,
+  rate-limit wait): jobs call `JobContext.release()` first. A transaction left idle across LLM
+  calls was the cause of the "could not receive data from server: Operation timed out" failures
+  on route_post's final write (DESIGN.md §10). TCP keepalives make a dead socket fail fast.
 - `prepare_threshold=None`: no server-side prepared statements, which a transaction-mode pooler
   can route to a different backend. Session-level state (`SET`, `LISTEN`, advisory locks) is
   unreliable through the pooler; code uses `set_config(..., is_local => true)` in transactions.
@@ -91,6 +95,13 @@ def create_db_engine(
             "connect_timeout": connect_timeout,
             "prepare_threshold": None,
             "application_name": "agent-social-network",
+            # Detect a dead connection in seconds instead of the OS default (minutes): TCP
+            # keepalives on idle sockets, and a cap on unacknowledged writes where supported.
+            "keepalives": 1,
+            "keepalives_idle": 30,
+            "keepalives_interval": 10,
+            "keepalives_count": 3,
+            "tcp_user_timeout": 30_000,
         },
         hide_parameters=True,  # bound values (post text, keys) stay out of error messages
     )

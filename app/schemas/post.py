@@ -86,6 +86,7 @@ class EnrichmentOut(BaseModel):
     model: str | None
     llm_attempts: int
     fallback_reason: str | None
+    category_sources: dict[str, str] = {}  # llm | rules | author_context
     created_at: datetime
 
 

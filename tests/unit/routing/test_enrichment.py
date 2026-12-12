@@ -56,12 +56,14 @@ class ScriptedLLM:
     def __init__(self, *outputs: dict[str, Any] | Exception) -> None:
         self.outputs = list(outputs)
         self.calls = 0
+        self.last_user = ""
 
     def model_for(self, tier: LLMTier) -> str:
         return "scripted-fast"
 
     def complete(self, request: LLMRequest[T]) -> T:
         self.calls += 1
+        self.last_user = request.user
         out = self.outputs.pop(0)
         if isinstance(out, Exception):
             raise out
@@ -173,17 +175,27 @@ def test_author_expiry_wins() -> None:
     assert clean.valid_to == exp
 
 
-def test_strict_rejects_too_many_and_zero_categories() -> None:
+def test_strict_rejects_too_many_categories() -> None:
     with pytest.raises(InvalidEnrichment, match="categories"):
         sanitize(LLMEnrichment.model_validate(ALL_CATEGORIES), make_input(), strict=True)
-    with pytest.raises(InvalidEnrichment, match="no valid"):
-        sanitize(
-            LLMEnrichment.model_validate(
-                {**GOOD, "categories": [{"name": "crypto", "confidence": 1}]}
-            ),
-            make_input(),
-            strict=True,
-        )
+
+
+def test_zero_categories_is_valid_and_not_retried() -> None:
+    # An office notice is about nothing in the taxonomy: a valid answer, not a failure.
+    notice = {**GOOD, "categories": [], "intent": "announcement", "entities": []}
+    llm = ScriptedLLM(notice, GOOD)
+    out = enricher(llm).enrich(make_input("Our office is closed for maintenance on Saturday"))
+    assert llm.calls == 1 and out.path is EnrichmentPath.LLM and out.llm_attempts == 1
+    assert out.fallback_reason is None
+    # Non-taxonomy categories are dropped, leaving zero: still valid.
+    data = sanitize(
+        LLMEnrichment.model_validate(
+            {**notice, "categories": [{"name": "crypto", "confidence": 1}]}
+        ),
+        make_input("Our office is closed for maintenance on Saturday"),
+        strict=True,
+    )
+    assert data.categories == []
 
 
 # ---------- retry + fallback ----------
@@ -197,7 +209,7 @@ def test_retry_once_then_succeed() -> None:
 
 
 def test_two_invalid_outputs_fall_back_to_rules() -> None:
-    llm = ScriptedLLM({**GOOD, "categories": [{"name": "crypto", "confidence": 1}]}, LLMError("x"))
+    llm = ScriptedLLM(LLMError("bad json"), LLMError("x"))
     out = enricher(llm).enrich(make_input())
     assert llm.calls == 2
     assert out.path is EnrichmentPath.RULES_FALLBACK
@@ -314,3 +326,33 @@ def test_festive_from_llm_does_not_take_a_topical_slot() -> None:
         "food_delivery", "payments", "cards_credit", "festive_offers",
     ]  # fmt: skip
     assert clean.categories[-1].confidence == 0.95
+
+
+# ---------- author context ----------
+
+
+def test_author_context_adds_the_authors_top_category_to_an_offer() -> None:
+    # The model tags Swiggy's Diwali delivery offer only as festive_offers.
+    festive_only = {**GOOD, "categories": [{"name": "festive_offers", "confidence": 0.9}]}
+    llm = ScriptedLLM(festive_only)
+    out = enricher(llm).enrich(make_input(author_categories=("food_delivery",)))
+    names = [c.name for c in out.data.categories]
+    assert names[0] == "food_delivery" and "festive_offers" in names
+    assert out.data.categories[0].confidence == 0.5
+    assert out.category_sources == {"food_delivery": "author_context", "festive_offers": "llm"}
+    assert "Author's primary categories (its own business): food_delivery" in llm.last_user
+
+
+def test_author_context_is_not_added_when_already_present_or_not_an_offer() -> None:
+    out = enricher(ScriptedLLM(GOOD)).enrich(make_input(author_categories=("food_delivery",)))
+    assert "author_context" not in out.category_sources.values()
+    update = {**GOOD, "intent": "market_update",
+              "categories": [{"name": "fuel_energy", "confidence": 0.9}]}  # fmt: skip
+    out = enricher(ScriptedLLM(update)).enrich(make_input(author_categories=("food_delivery",)))
+    assert [c.name for c in out.data.categories] == ["fuel_energy"]
+
+
+def test_swiggy_diwali_always_includes_food_delivery_on_every_path() -> None:
+    inp = make_input(author_categories=("food_delivery",))
+    for llm in (MockLLM(), ScriptedLLM(LLMError("x"), LLMError("y"))):
+        assert "food_delivery" in {c.name for c in enricher(llm).enrich(inp).data.categories}

@@ -46,7 +46,7 @@ class Settings(BaseSettings):
     # Reasoning tokens count as completion tokens: never cap a call below this.
     groq_min_completion_tokens: int = Field(default=2048, ge=256)
     # USD per 1M tokens (input, output), for the per-post cost ESTIMATE only. Defaults from
-    # third-party reports of Groq's Dec 2026 price change; check groq.com/pricing.
+    # Groq's models page, checked 2026-12-11.
     groq_price_fast_in: float = 0.17
     groq_price_fast_out: float = 0.36
     groq_price_quality_in: float = 0.33
@@ -54,6 +54,13 @@ class Settings(BaseSettings):
     llm_timeout_seconds: float = Field(default=20.0, gt=0)
     llm_max_retries: int = Field(default=2, ge=0)  # 429 / 5xx, honoring Retry-After
     llm_max_concurrency: int = Field(default=4, ge=1)  # in-flight calls per process
+    # Client-side rate limits per model (Groq free tier: ~30 requests/min, ~8K tokens/min). Calls
+    # wait for capacity instead of failing; past this total wait a call falls back.
+    groq_rpm_fast: int = Field(default=30, ge=1)
+    groq_tpm_fast: int = Field(default=8000, ge=100)
+    groq_rpm_quality: int = Field(default=30, ge=1)
+    groq_tpm_quality: int = Field(default=8000, ge=100)
+    llm_rate_limit_max_wait_seconds: float = Field(default=60.0, ge=0)
 
     # Embeddings / vectors
     embedder: EmbedderName = "sentence_transformers"

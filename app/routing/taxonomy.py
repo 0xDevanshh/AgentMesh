@@ -19,6 +19,9 @@ class Category:
     name: str
     description: str
     keywords: tuple[str, ...]
+    # Occasion categories (festive_offers) describe WHEN, not WHAT: they modify the score but a
+    # match on them alone never qualifies an agent for a notification (DESIGN.md §5).
+    occasion: bool = False
 
 
 CATEGORIES: tuple[Category, ...] = (
@@ -89,6 +92,7 @@ CATEGORIES: tuple[Category, ...] = (
         "New Year, Independence Day, end-of-season sales.",
         # Festival names are detected as events and add this category (enrichment.sanitize).
         ("festive", "festival", "festive season", "festive offer"),
+        occasion=True,
     ),
     Category(
         "food_delivery",
@@ -267,6 +271,13 @@ def score_categories(text: str) -> list[tuple[str, int]]:
             scored.append((-hits, order, cat.id))
     scored.sort()
     return [(cid, -neg) for neg, _, cid in scored]
+
+
+OCCASION_CATEGORIES: frozenset[str] = frozenset(c.id for c in CATEGORIES if c.occasion)
+
+
+def is_occasion(category: str) -> bool:
+    return category in OCCASION_CATEGORIES
 
 
 def match_categories(text: str, limit: int = 3) -> list[str]:

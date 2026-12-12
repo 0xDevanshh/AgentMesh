@@ -35,6 +35,7 @@ class CallRecord:
     completion_tokens: int
     cost_usd: float
     outcome: str  # ok | schema_error | rate_limited | http_error | timeout | refused
+    wait_ms: float = 0.0  # time spent waiting for rate-limit capacity (included in latency)
 
 
 @dataclass
@@ -70,6 +71,7 @@ class UsageMeter:
             "completion_tokens": sum(c.completion_tokens for c in calls),
             "cost_usd": round(sum(c.cost_usd for c in calls), 6),
             "llm_ms": round(sum(c.latency_ms for c in calls)),
+            "rate_limit_wait_ms": round(sum(c.wait_ms for c in calls)),
             "outcomes": outcomes,
             "tasks": by_task,
             "fallbacks": fallbacks,
@@ -117,12 +119,13 @@ def run_in_context(fn: Callable[..., R]) -> Callable[..., R]:
 def merge_summaries(summaries: list[dict[str, Any] | None]) -> dict[str, Any]:
     """Sum job summaries into one per-post total."""
     total: dict[str, Any] = {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0,
-                             "cost_usd": 0.0, "llm_ms": 0, "outcomes": {},
+                             "cost_usd": 0.0, "llm_ms": 0, "rate_limit_wait_ms": 0,
+                             "outcomes": {},
                              "fallbacks": {}}  # fmt: skip
     for s in summaries:
         if not s:
             continue
-        for k in ("calls", "prompt_tokens", "completion_tokens", "llm_ms"):
+        for k in ("calls", "prompt_tokens", "completion_tokens", "llm_ms", "rate_limit_wait_ms"):
             total[k] += int(s.get(k, 0))
         total["cost_usd"] = round(total["cost_usd"] + float(s.get("cost_usd", 0.0)), 6)
         for outcome, n in (s.get("outcomes") or {}).items():

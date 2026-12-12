@@ -16,13 +16,18 @@ from typing import Any
 from app.config import Settings
 from app.enums import Decision, DecisionStage
 from app.routing.angles import deterministic_angle
-from app.routing.candidates import Candidate, CandidateConfig, generate_candidates
+from app.routing.candidates import (
+    Candidate,
+    CandidateConfig,
+    CandidateSet,
+    generate_candidates,
+)
 from app.routing.catalog import AgentCatalog
 from app.routing.context import PostContext
 from app.routing.decision import DecisionConfig, Scored, decide
 from app.routing.features import LearnedSignals, compute_features
 from app.routing.filters import FilterContext, apply_hard_filters
-from app.routing.judge import Judge, JudgeInput, JudgeVerdict
+from app.routing.judge import Judge, JudgeItem, JudgeVerdict
 from app.routing.reasons import build_reason, filter_reason
 from app.routing.scoring import Weights, score
 from app.vector.base import OwnerHit, VectorIndex
@@ -70,6 +75,17 @@ class CandidateOutcome:
 
 
 @dataclass
+class Prepared:
+    """Output of the DB phase: candidates, filters, features and scores, no decisions yet."""
+
+    cset: CandidateSet
+    filtered: dict[str, tuple[str, str]]
+    scored: list[Scored]
+    latency_ms: dict[str, float]
+    elapsed: float  # seconds
+
+
+@dataclass
 class RoutingResult:
     outcomes: list[CandidateOutcome]
     metrics: dict[str, Any] = field(default_factory=dict)
@@ -93,6 +109,20 @@ class RoutingEngine:
         recent_counts: RecentCounts,
         already_notified: set[str] | None = None,
     ) -> RoutingResult:
+        """prepare + finish in one go (tests, scripts). The pipeline calls them separately so
+        no DB transaction is open during the judge's LLM call."""
+        return self.finish(post, self.prepare(post, catalog, index, recent_counts,
+                                              already_notified))  # fmt: skip
+
+    def prepare(
+        self,
+        post: PostContext,
+        catalog: AgentCatalog,
+        index: VectorIndex,
+        recent_counts: RecentCounts,
+        already_notified: set[str] | None = None,
+    ) -> Prepared:
+        """Everything that needs the DB (ANN, exact scores, fatigue counts): no LLM calls."""
         cfg, t = self.cfg, time.perf_counter
         t0 = t()
         cset = generate_candidates(
@@ -149,18 +179,48 @@ class RoutingEngine:
             )
             scored.append(Scored(c, profile, f, score(f, cfg.weights)))
         t_feat = t()
+        return Prepared(
+            cset=cset,
+            filtered=filtered,
+            scored=scored,
+            latency_ms={
+                "candidates": ms(t0, t_cand),
+                "filters": ms(t_cand, t_filter),
+                "features": ms(t_filter, t_feat),
+            },
+            elapsed=t_feat - t0,
+        )
 
+    def finish(
+        self,
+        post: PostContext,
+        prep: Prepared,
+        before_external: Callable[[], None] | None = None,
+    ) -> RoutingResult:
+        """Decision stage (incl. the one batched judge call): no DB access.
+
+        `before_external` runs once, right before the judge's LLM call, and only if there is
+        one: the pipeline ends its read transaction there, so posts that need no judge keep
+        their reads and the combined write in one transaction (2 fewer round trips).
+        """
+        t = time.perf_counter
+        t0 = t()
+        filtered, scored = prep.filtered, prep.scored
         live = [s for s in scored if s.candidate.agent_id not in filtered]
         judge_time = [0.0]
 
-        def judge_fn(s: Scored) -> JudgeVerdict:
+        def judge_fn(batch: list[Scored]) -> Mapping[str, JudgeVerdict]:
+            if before_external is not None:
+                before_external()
             start = t()
             try:
-                return self._judge.judge(JudgeInput(post, s.profile, s.features))
+                return self._judge.judge_batch(
+                    post, [JudgeItem(s.profile, s.features) for s in batch]
+                )
             finally:
                 judge_time[0] += t() - start
 
-        stats = decide(live, cfg.decision, judge_fn)
+        stats = decide(live, self.cfg.decision, judge_fn)
         for s in scored:
             if s.candidate.agent_id in filtered:
                 s.set(Decision.FILTERED, DecisionStage.FILTER)
@@ -168,6 +228,8 @@ class RoutingEngine:
 
         outcomes = [self._outcome(post, s, filtered.get(s.candidate.agent_id)) for s in scored]
         outcomes.sort(key=lambda o: (o.decision is Decision.FILTERED, -o.score))
+        cset = prep.cset
+        engine_total = prep.elapsed + (t_dec - t0)
         metrics = {
             "post_id": post.post_id,
             "candidates": len(cset.candidates),
@@ -176,20 +238,20 @@ class RoutingEngine:
             "filtered": dict(Counter(code for code, _ in filtered.values())),
             "auto_notified": _count(outcomes, Decision.NOTIFY, DecisionStage.RULE),
             "mention_notified": _count(outcomes, Decision.NOTIFY, DecisionStage.MENTION),
-            "judged": stats.judge_calls,
+            "occasion_only": _count(outcomes, Decision.DROP, DecisionStage.OCCASION_ONLY),
+            "judged": stats.judged,
+            "judge_calls": stats.judge_calls,
             "judge_yes": _count(outcomes, Decision.NOTIFY, DecisionStage.JUDGE),
             "judge_no": _count(outcomes, Decision.DROP, DecisionStage.JUDGE),
             "judge_errors": stats.judge_errors,
             "dropped": sum(o.decision is Decision.DROP for o in outcomes),
             "notified": sum(o.decision is Decision.NOTIFY for o in outcomes),
             "latency_ms": {
-                "candidates": ms(t0, t_cand),
-                "filters": ms(t_cand, t_filter),
-                "features": ms(t_filter, t_feat),
-                "decision": ms(t_feat, t_dec),
+                **prep.latency_ms,
+                "decision": ms(t0, t_dec),
                 "judge_llm": round(judge_time[0] * 1000, 2),
-                "engine_total": ms(t0, t_dec),
-                "engine_excl_llm": round((t_dec - t0 - judge_time[0]) * 1000, 2),
+                "engine_total": round(engine_total * 1000, 2),
+                "engine_excl_llm": round((engine_total - judge_time[0]) * 1000, 2),
             },
         }
         return RoutingResult(outcomes=outcomes, metrics=metrics)

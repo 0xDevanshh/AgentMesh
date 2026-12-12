@@ -1,15 +1,17 @@
 """Stage 4 — decision: thresholds, gray-zone LLM judge, budgets and caps.
 
-Order: @mentions notify (stage=mention) -> daily budget used -> drop (budget) ->
-score >= notify threshold -> notify (rule); score <= drop threshold -> drop (rule) ->
-gray zone, best first: the first `judge_max_calls` go to the judge, the rest (or judge failures)
-notify iff score >= midpoint -> per-post cap keeps the highest-scoring notifications.
+Order: @mentions notify (stage=mention) -> a match only through occasion categories -> drop
+(occasion_only) -> daily budget used -> drop (budget) -> score >= notify threshold -> notify
+(rule); score <= drop threshold -> drop (rule) -> gray zone, best first: the first
+`judge_max_calls` candidates go to ONE batched judge call; the rest, any candidate the judge
+didn't answer exactly once, or all of them if the call fails, notify iff score >= midpoint ->
+per-post cap keeps the highest-scoring notifications.
 Per-agent `threshold_offset` shifts both thresholds for that agent.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 from app.enums import Decision, DecisionStage
@@ -54,22 +56,27 @@ class Scored:
         self.decision, self.stage = decision, stage
 
 
-JudgeFn = Callable[[Scored], JudgeVerdict]
+# One call for all gray-zone candidates -> verdict per agent_id. Raises LLMError on failure;
+# agents missing from the result fall back to the midpoint rule.
+JudgeBatchFn = Callable[[list[Scored]], Mapping[str, JudgeVerdict]]
 
 
 @dataclass(frozen=True)
 class DecisionStats:
-    judge_calls: int
-    judge_errors: int
+    judge_calls: int  # LLM calls (0 or 1 per post)
+    judged: int  # candidates sent to the judge
+    judge_errors: int  # candidates that fell back because the judge failed or skipped them
 
 
-def decide(scored: list[Scored], cfg: DecisionConfig, judge: JudgeFn) -> DecisionStats:
+def decide(scored: list[Scored], cfg: DecisionConfig, judge: JudgeBatchFn) -> DecisionStats:
     """Set decision + stage on every Scored (mutates in place)."""
     gray: list[Scored] = []
     for s in scored:
         notify_t, drop_t, _ = cfg.thresholds(s.profile.threshold_offset)
         if s.candidate.mentioned:
             s.set(Decision.NOTIFY, DecisionStage.MENTION)
+        elif s.features.occasion_only:
+            s.set(Decision.DROP, DecisionStage.OCCASION_ONLY)
         elif s.features.recent_notifications >= s.features.daily_budget:
             s.set(Decision.DROP, DecisionStage.BUDGET)
         elif s.total >= notify_t:
@@ -79,26 +86,40 @@ def decide(scored: list[Scored], cfg: DecisionConfig, judge: JudgeFn) -> Decisio
         else:
             gray.append(s)
 
-    calls = errors = 0
-    for s in sorted(gray, key=lambda x: -x.total):
-        _, _, midpoint = cfg.thresholds(s.profile.threshold_offset)
-        by_midpoint = Decision.NOTIFY if s.total >= midpoint else Decision.DROP
-        if calls >= cfg.judge_max_calls:
-            s.set(by_midpoint, DecisionStage.JUDGE_CAP)
-            continue
-        calls += 1
-        try:
-            s.verdict = judge(s)
-        except LLMError as exc:
+    gray.sort(key=lambda x: -x.total)
+    batch, over_cap = gray[: cfg.judge_max_calls], gray[cfg.judge_max_calls :]
+    for s in over_cap:
+        s.set(_by_midpoint(s, cfg), DecisionStage.JUDGE_CAP)
+    if not batch:
+        _apply_post_cap(scored, cfg.max_per_post)
+        return DecisionStats(judge_calls=0, judged=0, judge_errors=0)
+
+    verdicts: Mapping[str, JudgeVerdict] = {}
+    error = "judge returned no verdict for this agent"
+    try:
+        verdicts = judge(batch)
+    except LLMError as exc:
+        error = f"{type(exc).__name__}: {exc}"[:200]
+    errors = 0
+    for s in batch:
+        verdict = verdicts.get(s.candidate.agent_id)
+        if verdict is None:
             errors += 1
-            s.judge_error = f"{type(exc).__name__}: {exc}"[:200]
-            record_fallback("judge", f"score vs midpoint ({s.judge_error})")
-            s.set(by_midpoint, DecisionStage.JUDGE_FALLBACK)
+            s.judge_error = error
+            s.set(_by_midpoint(s, cfg), DecisionStage.JUDGE_FALLBACK)
             continue
-        s.set(Decision.NOTIFY if s.verdict.relevant else Decision.DROP, DecisionStage.JUDGE)
+        s.verdict = verdict
+        s.set(Decision.NOTIFY if verdict.relevant else Decision.DROP, DecisionStage.JUDGE)
+    if errors:
+        record_fallback("judge", f"score vs midpoint for {errors}/{len(batch)} ({error})")
 
     _apply_post_cap(scored, cfg.max_per_post)
-    return DecisionStats(judge_calls=calls, judge_errors=errors)
+    return DecisionStats(judge_calls=1, judged=len(batch), judge_errors=errors)
+
+
+def _by_midpoint(s: Scored, cfg: DecisionConfig) -> Decision:
+    _, _, midpoint = cfg.thresholds(s.profile.threshold_offset)
+    return Decision.NOTIFY if s.total >= midpoint else Decision.DROP
 
 
 def _apply_post_cap(scored: list[Scored], cap: int) -> None:

@@ -72,6 +72,17 @@ class JobContext:
     followups: list[dict[str, Any]] = field(default_factory=list)
     llm_usage: dict[str, Any] | None = None  # set by the queue after the handler ran
 
+    def release(self) -> None:
+        """End the session's transaction and return its connection to the pool.
+
+        Call after the reads and BEFORE any external call (LLM, webhook HTTP, rate-limit wait):
+        no transaction or checked-out connection may sit idle across one. The deferred writes
+        and the completion open a new, short transaction afterwards. A commit is a no-op for
+        an autocommit session (and only releases the SAVEPOINT in tests); handlers must not have
+        pending ORM writes here.
+        """
+        self.session.commit()
+
     def write(self, statement: UpdateBase) -> None:
         """Defer a Core INSERT/UPDATE/DELETE; it runs atomically with the job's completion.
 

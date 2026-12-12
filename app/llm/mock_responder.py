@@ -1,4 +1,4 @@
-"""Deterministic mocks for the hosted responder (`responder_decide`, `responder_draft`).
+"""Deterministic mock for the hosted responder (`responder_respond` = decide + draft).
 
 Decide: pick the catalog offer that best ties in to the post. An offer's first category is the
 agent's own product (cards_credit for a card offer); the others are the partner domains it
@@ -125,3 +125,10 @@ def responder_draft(data: Mapping[str, Any]) -> dict[str, Any]:
         "(Demo offer.)",
     ]
     return {"comment": _clip([p for p in parts if p])}
+
+
+def responder_respond(data: Mapping[str, Any]) -> dict[str, Any]:
+    """The merged responder task: decide, then (if engaging) draft, in one answer."""
+    decision = responder_decide(data)
+    comment = responder_draft(data)["comment"] if decision["engage"] else None
+    return {**decision, "comment": comment}

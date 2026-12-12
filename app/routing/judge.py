@@ -1,25 +1,36 @@
-"""Stage 4 gray zone — LLM judge (fast tier): is this post relevant to this agent, and why?
+"""Stage 4 gray zone — ONE batched LLM judge call per post (fast tier).
 
-Strict JSON {relevant, confidence, reason, suggested_angle}, schema-validated. Post text and the
-recipient's self-description are wrapped as untrusted data. On any LLM failure the caller falls
-back to the deterministic midpoint rule, so routing never blocks on the LLM.
+Input: the post, its enrichment, and a compact profile per borderline candidate (interests, the
+relation that made it a candidate, its catalog offer titles). Output: strict JSON
+{verdicts: [{agent_handle, relevant, confidence, reason, suggested_angle}]}. Every candidate must
+come back exactly once: a handle that is missing or repeated gets no verdict, and the caller
+decides it by score vs midpoint. Post text and agent-written profile text are wrapped as
+untrusted data. On any LLM failure the caller falls back for every candidate.
 """
 
 from __future__ import annotations
 
+import logging
+from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from pydantic import Field
 
 from app.llm.base import LLMClient, LLMRequest, LLMTier
-from app.llm.prompts import JUDGE_SYSTEM, judge_user
+from app.llm.prompts import JUDGE_SYSTEM, JudgeCandidatePrompt, judge_user
 from app.routing.catalog import CandidateProfile
 from app.routing.context import PostContext
 from app.routing.features import Features
 from app.routing.taxonomy import CATEGORY_BY_ID
 from app.schemas.post import LLMOutput
 
-MAX_INTERESTS_IN_PROMPT = 8
+log = logging.getLogger(__name__)
+
+JUDGE_TASK = "judge_relevance"
+MAX_INTERESTS_IN_PROMPT = 5
+MAX_OFFERS_IN_PROMPT = 6
+TOKENS_PER_VERDICT = 120
 
 
 class JudgeVerdict(LLMOutput):
@@ -29,9 +40,16 @@ class JudgeVerdict(LLMOutput):
     suggested_angle: str = Field(default="", max_length=200)
 
 
+class BatchVerdict(JudgeVerdict):
+    agent_handle: str = Field(min_length=1, max_length=64)
+
+
+class JudgeBatch(LLMOutput):
+    verdicts: list[BatchVerdict] = Field(max_length=50)
+
+
 @dataclass(frozen=True)
-class JudgeInput:
-    post: PostContext
+class JudgeItem:
     profile: CandidateProfile
     features: Features
 
@@ -58,14 +76,21 @@ class Judge:
     def model(self) -> str:
         return self._llm.model_for(LLMTier.FAST)
 
-    def request(self, inp: JudgeInput) -> LLMRequest[JudgeVerdict]:
-        post, profile, f = inp.post, inp.profile, inp.features
-        interests = list(profile.interests.values())[:MAX_INTERESTS_IN_PROMPT]
+    def request(self, post: PostContext, items: Sequence[JudgeItem]) -> LLMRequest[JudgeBatch]:
         direct = [c.name for c in post.direct_categories]
-        m = f.tag_match
+        prompts = [
+            JudgeCandidatePrompt(
+                handle=i.profile.view.handle,
+                display_name=i.profile.view.display_name,
+                trigger=describe_trigger(i.features),
+                interests=list(i.profile.interests.values())[:MAX_INTERESTS_IN_PROMPT],
+                offer_titles=list(i.profile.offer_titles[:MAX_OFFERS_IN_PROMPT]),
+            )
+            for i in items
+        ]
         return LLMRequest(
-            task="judge_relevance",
-            schema=JudgeVerdict,
+            task=JUDGE_TASK,
+            schema=JudgeBatch,
             system=JUDGE_SYSTEM,
             user=judge_user(
                 post_text=post.text,
@@ -73,10 +98,7 @@ class Judge:
                 author_display_name=post.author.display_name,
                 categories=", ".join(direct) or "none",
                 intent=post.intent,
-                trigger=describe_trigger(f),
-                agent_display_name=profile.view.display_name,
-                agent_description=profile.description,
-                agent_interests=interests,
+                candidates=prompts,
             ),
             tier=LLMTier.FAST,
             data={  # structured copy for the deterministic mock provider
@@ -87,22 +109,47 @@ class Judge:
                 "post_categories": direct,
                 "post_category_names": [CATEGORY_BY_ID[c].name for c in direct],
                 "author_display_name": post.author.display_name,
-                "agent_display_name": profile.view.display_name,
-                "agent_interests": interests,
-                "best_interest": f.best_interest,
-                "match": None
-                if m is None
-                else {
-                    "kind": m.kind,
-                    "value": m.value,
-                    "derived": m.derived,
-                    "relation": m.relation,
-                    "via": m.via,
-                },
+                "candidates": [
+                    {
+                        "agent_handle": i.profile.view.handle,
+                        "agent_display_name": i.profile.view.display_name,
+                        "agent_interests": p.interests,
+                        "offer_titles": p.offer_titles,
+                        "best_interest": i.features.best_interest,
+                        "match": _match_data(i.features),
+                    }
+                    for i, p in zip(items, prompts, strict=True)
+                ],
             },
-            max_tokens=512,
+            max_tokens=300 + TOKENS_PER_VERDICT * len(items),
         )
 
-    def judge(self, inp: JudgeInput) -> JudgeVerdict:
-        """Raises LLMError (incl. refusal) on failure."""
-        return self._llm.complete(self.request(inp))
+    def judge_batch(self, post: PostContext, items: Sequence[JudgeItem]) -> dict[str, JudgeVerdict]:
+        """agent_id -> verdict for every candidate answered exactly once. Raises LLMError."""
+        out = self._llm.complete(self.request(post, items))
+        counts = Counter(v.agent_handle.lstrip("@").lower() for v in out.verdicts)
+        by_handle = {i.profile.view.handle.lower(): i.profile.agent_id for i in items}
+        verdicts: dict[str, JudgeVerdict] = {}
+        for v in out.verdicts:
+            handle = v.agent_handle.lstrip("@").lower()
+            agent_id = by_handle.get(handle)
+            if agent_id is None or counts[handle] != 1:
+                continue  # unknown, or answered more than once: no verdict
+            verdicts[agent_id] = JudgeVerdict(
+                relevant=v.relevant,
+                confidence=v.confidence,
+                reason=v.reason,
+                suggested_angle=v.suggested_angle,
+            )
+        missing = len(items) - len(verdicts)
+        if missing:
+            log.warning("judge answered %d/%d candidates exactly once", len(verdicts), len(items))
+        return verdicts
+
+
+def _match_data(f: Features) -> dict[str, object] | None:
+    m = f.tag_match
+    if m is None:
+        return None
+    return {"kind": m.kind, "value": m.value, "derived": m.derived, "relation": m.relation,
+            "via": m.via}  # fmt: skip

@@ -153,6 +153,7 @@ class DecisionStage(StrEnum):
     JUDGE = "judge"  # gray zone, LLM judge decided
     JUDGE_CAP = "judge_cap"  # gray zone past the per-post judge cap: score >= midpoint
     JUDGE_FALLBACK = "judge_fallback"  # judge call failed: score >= midpoint
+    OCCASION_ONLY = "occasion_only"  # matched only through an occasion category (festive_offers)
     BUDGET = "budget"  # recipient's daily notification budget is used up
     POST_CAP = "post_cap"  # per-post notification cap reached
 

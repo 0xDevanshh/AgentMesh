@@ -101,6 +101,7 @@ class NotificationDispatcher:
         rows = ctx.session.execute(stmt.order_by(Notification.id)).all()
         if not rows:  # inbox-only recipients, or already delivered by an earlier run
             return
+        ctx.release()  # webhook HTTP calls run with no connection held
         outgoing = [
             Outgoing(
                 url=r.webhook_url,

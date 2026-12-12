@@ -134,3 +134,75 @@ def test_key_never_in_error_messages() -> None:
     with pytest.raises(LLMError) as exc:
         client(fake).complete(req())
     assert "gsk-test" not in str(exc.value)
+
+
+# ---------- client-side rate limiting ----------
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.sleeps: list[float] = []
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+def limited(fake: Fake, clock: Clock, tpm: int, max_wait: float = 60.0) -> GroqLLM:
+    return GroqLLM(
+        api_key=SecretStr("gsk-test"),
+        model_fast="fast-m",
+        model_quality="quality-m",
+        transport=httpx.MockTransport(fake),
+        limits={LLMTier.FAST: (30, tpm), LLMTier.QUALITY: (30, tpm)},
+        max_wait_seconds=max_wait,
+        sleep=clock.sleep,
+        clock=clock,
+    )
+
+
+def test_second_call_waits_for_token_capacity_instead_of_failing() -> None:
+    clock = Clock()
+    fake = Fake(reply(OK), reply(OK))  # usage: 1200 tokens per call
+    llm = limited(fake, clock, tpm=1500)  # 25 tokens/s
+    with metering() as m:
+        llm.complete(req())
+        llm.complete(req())  # 300 left, needs ~301 (estimate) -> waits ~12 s
+    assert len(fake.requests) == 2 and sum(clock.sleeps) > 0
+    assert m.summary()["rate_limit_wait_ms"] == pytest.approx(sum(clock.sleeps) * 1000)
+    assert not m.summary()["fallbacks"]
+
+
+def test_wait_over_budget_is_a_rate_limit_error_without_a_request() -> None:
+    clock = Clock()
+    fake = Fake(reply(OK))
+    llm = limited(fake, clock, tpm=1300, max_wait=5.0)  # ~21.7 tokens/s
+    llm.complete(req())  # leaves 100 tokens; the next call needs ~9 s
+    with pytest.raises(LLMRateLimited, match="wait budget"):
+        llm.complete(req())
+    assert len(fake.requests) == 1 and clock.sleeps == []
+
+
+def test_429_whose_retry_after_exceeds_the_budget_is_not_slept_on() -> None:
+    clock = Clock()
+    fake = Fake(reply({}, 429, {"retry-after": "20"}))
+    with pytest.raises(LLMRateLimited, match="exceeds the wait budget"):
+        limited(fake, clock, tpm=100_000, max_wait=10.0).complete(req())
+    assert clock.sleeps == []
+
+
+def test_tiers_on_the_same_model_share_one_bucket() -> None:
+    clock = Clock()
+    fake = Fake(reply(OK), reply(OK))
+    llm = GroqLLM(
+        api_key=SecretStr("gsk-test"), model_fast="same", model_quality="same",
+        transport=httpx.MockTransport(fake), limits={LLMTier.FAST: (30, 1500),
+        LLMTier.QUALITY: (30, 1500)}, sleep=clock.sleep, clock=clock,
+    )  # fmt: skip
+    llm.complete(req(LLMTier.FAST))
+    llm.complete(req(LLMTier.QUALITY))
+    assert sum(clock.sleeps) > 0

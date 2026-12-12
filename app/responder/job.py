@@ -130,6 +130,7 @@ class HostedResponder:
         rows = self._read(ctx, post_id)
         if not rows:
             return
+        ctx.release()  # LLM calls (and rate-limit waits) run with no connection held
         inputs = [self._input(r) for r in rows]
         with ThreadPoolExecutor(max_workers=min(self._concurrency, len(rows))) as pool:
             # Each task runs in a copy of this context, so the job's LLM usage meter sees its calls.

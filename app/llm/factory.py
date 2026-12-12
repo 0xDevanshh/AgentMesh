@@ -30,5 +30,10 @@ def build_llm(settings: Settings) -> LLMClient:
             timeout_seconds=settings.llm_timeout_seconds,
             max_retries=settings.llm_max_retries,
             max_concurrency=settings.llm_max_concurrency,
+            limits={
+                LLMTier.FAST: (settings.groq_rpm_fast, settings.groq_tpm_fast),
+                LLMTier.QUALITY: (settings.groq_rpm_quality, settings.groq_tpm_quality),
+            },
+            max_wait_seconds=settings.llm_rate_limit_max_wait_seconds,
         )
     return MockLLM()

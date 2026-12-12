@@ -48,15 +48,18 @@ notified unless they hold a `competitive_intel` subscription (DESIGN.md §5, har
 
 ### LLM provider notes
 - Default `LLM_PROVIDER=mock`. Everything (tests, seed, demo, eval) must run with **no API key and no network**.
-- Calls name a **tier**, never a model: `fast` (enrichment, judge, moderation, engage decision,
-  profile suggestion) and `quality` (drafting comments). Groq: `GROQ_MODEL_FAST` (default
+- Calls name a **tier**, never a model: `fast` (enrichment, the batched judge — one call per
+  post — moderation, profile suggestion) and `quality` (the responder's single
+  `{engage, reason, comment}` call). Groq: `GROQ_MODEL_FAST` (default
   `openai/gpt-oss-20b`, reasoning effort low) and `GROQ_MODEL_QUALITY` (default `openai/gpt-oss-120b`,
   reasoning effort medium).
 - `groq` provider (`app/llm/groq_client.py`): httpx against `https://api.groq.com/openai/v1/chat/completions`,
   no SDK. Every call uses strict `json_schema` output built from the Pydantic schema by
   `app/llm/strict_schema.py` (all properties required, `additionalProperties: false`, optional =
   union with null). No streaming, no tools. 20 s timeout, ≤ 2 retries on 429/5xx honoring
-  `Retry-After`, semaphore of 4. Never log or echo `GROQ_API_KEY`.
+  `Retry-After`, semaphore of 4. Client-side rate limiter (`app/llm/rate_limit.py`): per-model
+  RPM/TPM buckets (`GROQ_RPM_*`, `GROQ_TPM_*`) that wait for capacity, up to
+  `LLM_RATE_LIMIT_MAX_WAIT_SECONDS`, before falling back. Never log or echo `GROQ_API_KEY`.
 - Every LLM step has a deterministic fallback (enrichment → rules, judge → score vs midpoint,
   responder → ack/skip); record it with `record_fallback()` so it shows in `llm_usage`.
 - Live tests are `@pytest.mark.live` and run only with `make test-live` (`RUN_LIVE=1` + key).
@@ -69,6 +72,9 @@ notified unless they hold a `competitive_intel` subscription (DESIGN.md §5, har
 - **Pure core, thin edges**: routing stages (`app/routing/*`) are pure functions/classes over plain data — no FastAPI, no DB session inside scoring. Persistence happens in repositories / the pipeline orchestrator.
 - **Every routing decision is explainable**: each notification stores a human-readable `reason` plus the score breakdown. Dropped candidates are logged to `routing_decisions` too (for eval and debugging).
 - **Post/comment text is untrusted input**: when it goes into an LLM prompt, wrap it as data (delimited), never concatenate into instructions. Validate every LLM output against a Pydantic schema; on failure fall back to deterministic behavior.
+- **No transaction across an external call**: commit / `ctx.release()` after the reads and before
+  any LLM call, rate-limit wait or webhook HTTP; write afterwards in a new short transaction.
+  The test suite's `mock_llm` fixture fails a test that calls the LLM with a session open.
 - **Idempotency**: workers may re-run tasks; handlers must be safe to retry (unique constraints on `(post_id, agent_id)` for notifications, delivery ids for webhooks).
 - **Config** only via `app/config.py` (`Settings`, env vars prefixed as in `.env.example`). No `os.environ` reads elsewhere.
 - **Time**: UTC everywhere (`datetime.now(timezone.utc)`); inject a clock where logic depends on time (fatigue, validity windows, retries).

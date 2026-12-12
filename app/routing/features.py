@@ -19,6 +19,7 @@ from typing import Any, Protocol
 from app.enums import SubscriptionKind
 from app.routing.catalog import CandidateProfile
 from app.routing.context import PostContext
+from app.routing.taxonomy import is_occasion
 from app.vector.base import OwnerHit
 
 NAMED_ENTITY_CONFIDENCE = 0.9  # the agent's company is named in the post
@@ -67,6 +68,15 @@ class TagMatch:
     def strength(self) -> float:
         return self.confidence * self.follow_weight
 
+    @property
+    def occasion_only(self) -> bool:
+        """An occasion category, or a category derived from one (festive_offers -> ecommerce).
+
+        Such a match may add to the score but can't qualify the agent on its own."""
+        if self.kind != "category":
+            return False
+        return is_occasion(self.value) or (self.derived and is_occasion(self.via or ""))
+
 
 @dataclass(frozen=True)
 class Features:
@@ -84,6 +94,8 @@ class Features:
     recent_notifications: int
     daily_budget: int
     mention: float
+    # True when the agent matches the post ONLY through occasion categories (see TagMatch).
+    occasion_only: bool = False
 
     def breakdown(self) -> dict[str, Any]:
         d = asdict(self)
@@ -92,6 +104,11 @@ class Features:
 
 
 def best_tag_match(post: PostContext, profile: CandidateProfile) -> TagMatch | None:
+    """Strongest match; on ties prefer direct over derived (stable order: direct come first)."""
+    return max(tag_matches(post, profile), key=lambda m: m.strength, default=None)
+
+
+def tag_matches(post: PostContext, profile: CandidateProfile) -> list[TagMatch]:
     matches: list[TagMatch] = []
     cats = profile.follows(SubscriptionKind.CATEGORY)
     for c in post.categories:
@@ -119,8 +136,7 @@ def best_tag_match(post: PostContext, profile: CandidateProfile) -> TagMatch | N
     if profile.agent_id in post.named_agents:
         surface = post.named_agents[profile.agent_id]
         matches.append(TagMatch("named", surface, NAMED_ENTITY_CONFIDENCE, 1.0))
-    # Strongest wins; on ties prefer direct over derived (stable order: direct come first).
-    return max(matches, key=lambda m: m.strength, default=None)
+    return matches
 
 
 def _centered(raw: tuple[float, float] | None) -> float:
@@ -138,7 +154,8 @@ def compute_features(
     sim_floor: float,
     sim_ceil: float,
 ) -> Features:
-    match = best_tag_match(post, profile)
+    matches = tag_matches(post, profile)
+    match = max(matches, key=lambda m: m.strength, default=None)
     prior_raw = signals.prior(profile.agent_id, [c.name for c in post.direct_categories])
     affinity_raw = signals.affinity(profile.agent_id, post.author.agent_id)
     budget = max(1, profile.daily_budget)
@@ -157,4 +174,5 @@ def compute_features(
         recent_notifications=recent_notifications,
         daily_budget=budget,
         mention=1.0 if mentioned else 0.0,
+        occasion_only=bool(matches) and all(m.occasion_only for m in matches),
     )

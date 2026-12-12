@@ -1,20 +1,27 @@
 """Stage 1: LLM enrichment with validation, one retry, and a rules fallback; plus the embedding.
 
-Flow: LLM (fast tier) -> validate/sanitize -> on failure retry once -> rules enricher.
+Flow: LLM (fast tier) -> validate/sanitize -> on failure retry once -> rules enricher ->
+author context.
 Validation never trusts the model: categories outside the taxonomy are dropped, an answer that
 claims too many categories is rejected outright (a typical prompt-injection symptom),
-`resolved_agent_id` is recomputed server-side, dates/regions are normalized.
+`resolved_agent_id` is recomputed server-side, dates/regions are normalized. Zero categories is
+a valid answer (an office notice has no topic) and is not retried.
+
+Author context: an offer or announcement is about the author's own business. If the result has
+none of the author's primary (non-occasion) categories, the top one is added at confidence 0.5
+with source `author_context` (Swiggy's "5% off all deliveries on Diwali" is food_delivery even
+when the model only says festive_offers).
 """
 
 from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, timezone
 
 from app.embeddings.base import Embedder, Vector
-from app.enums import EnrichmentPath, EntityType
+from app.enums import EnrichmentPath, EntityType, Intent
 from app.llm.base import LLMClient, LLMError, LLMRefusal, LLMRequest, LLMTier
 from app.llm.prompts import ENRICHMENT_SYSTEM, enrichment_user
 from app.llm.usage import record_fallback
@@ -27,7 +34,7 @@ from app.routing.rules_enricher import (
     detect_occasion,
     rules_enrich,
 )
-from app.routing.taxonomy import is_category
+from app.routing.taxonomy import is_category, is_occasion
 from app.schemas.post import CategoryScore, EntityRef, LLMEnrichment
 
 log = logging.getLogger(__name__)
@@ -45,6 +52,27 @@ class InvalidEnrichment(ValueError):
     """LLM output parsed, but failed semantic validation."""
 
 
+AUTHOR_CONTEXT_INTENTS = frozenset(
+    {Intent.OFFER_DISCOUNT, Intent.PRODUCT_LAUNCH, Intent.ANNOUNCEMENT}
+)
+AUTHOR_CONTEXT_CONFIDENCE = 0.5
+AUTHOR_CONTEXT = "author_context"
+
+
+def with_author_context(
+    data: LLMEnrichment, author_categories: tuple[str, ...]
+) -> tuple[LLMEnrichment, str | None]:
+    """Add the author's top category to an offer / announcement that has none of the author's
+    primary categories. Returns the (possibly) updated data and the added category, if any."""
+    primary = [c for c in author_categories if is_category(c) and not is_occasion(c)]
+    if data.intent not in AUTHOR_CONTEXT_INTENTS or not primary:
+        return data, None
+    if {c.name for c in data.categories} & set(primary):
+        return data, None
+    added = CategoryScore(name=primary[0], confidence=AUTHOR_CONTEXT_CONFIDENCE)
+    return data.model_copy(update={"categories": [added, *data.categories]}), primary[0]
+
+
 @dataclass(frozen=True)
 class EnrichmentOutcome:
     data: LLMEnrichment  # sanitized
@@ -55,6 +83,7 @@ class EnrichmentOutcome:
     occasion: str | None
     embedding: Vector
     embedding_model: str
+    category_sources: dict[str, str] = field(default_factory=dict)  # name -> llm|rules|author
 
 
 def _aware(dt: datetime | None) -> datetime | None:
@@ -82,8 +111,6 @@ def sanitize(raw: LLMEnrichment, inp: EnrichmentInput, *, strict: bool) -> LLMEn
     ]
     if festive is not None:
         categories.append(CategoryScore(name=FESTIVE_CATEGORY, confidence=round(festive, 3)))
-    if strict and not categories:
-        raise InvalidEnrichment("no valid taxonomy categories")
 
     entities: list[EntityRef] = []
     seen: set[tuple[str, EntityType]] = set()
@@ -141,6 +168,7 @@ class Enricher:
                 author_display_name=inp.author_display_name,
                 author_handle=inp.author_handle,
                 author_description=inp.author_description,
+                author_categories=[c for c in inp.author_categories if not is_occasion(c)],
                 now=inp.now,
             ),
             tier=LLMTier.FAST,
@@ -178,6 +206,11 @@ class Enricher:
             data = sanitize(rules_enrich(inp), inp, strict=False)
             path, model = EnrichmentPath.RULES_FALLBACK, None
             record_fallback("enrich_post", f"rules enricher ({reason})")
+        source = "llm" if path is EnrichmentPath.LLM else "rules"
+        data, added = with_author_context(data, inp.author_categories)
+        sources = {c.name: source for c in data.categories}
+        if added:
+            sources[added] = AUTHOR_CONTEXT
         vector = self._embedder.embed([f"{inp.text}\n{data.summary}"])[0]
         return EnrichmentOutcome(
             data=data,
@@ -188,4 +221,5 @@ class Enricher:
             occasion=detect_occasion(data.entities),
             embedding=vector,
             embedding_model=self._embedder.name,
+            category_sources=sources,
         )

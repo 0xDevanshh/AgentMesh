@@ -9,7 +9,8 @@ retry leaves nothing half-written and re-running is safe.
 Query budget (independent of the number of agents / candidates; see
 tests/integration/test_routing_queries.py):
 1. load: post + enrichment + already-notified agents + "routed before?" + the transaction-local
-   pgvector settings, in one statement;
+   pgvector settings, in one statement (then the read transaction is committed: the batched
+   judge's LLM call runs with no transaction or connection held);
 2. ANN search; 3. exact scores for tag/mention-only candidates; 4. one batched fatigue count;
 5. the combined write (decisions, notifications, post, enrichment, job done), run by the queue.
 A re-run also deletes the previous decisions first (one more statement). The agent catalog comes
@@ -148,6 +149,7 @@ class RoutingPipeline:
         return _Loaded(post, enrichment, frozenset(row.already or ()), bool(row.rerun))
 
     def route(self, session: Session, post_id: str) -> RoutePlan | None:
+        # (route_post's job session; committed below before the judge's LLM call)
         """Route one post. None when it no longer exists or is already routed."""
         # The catalog cache uses its own session: time it separately (3 queries on a rebuild,
         # none when fresh) so a cold rebuild isn't misreported as in-process work.
@@ -171,7 +173,7 @@ class RoutingPipeline:
                 now,
             )
             since = now - timedelta(hours=self._settings.fatigue_window_hours)
-            result = self._engine.route(
+            prepared = self._engine.prepare(
                 ctx,
                 catalog,
                 PgVectorIndex(
@@ -184,6 +186,11 @@ class RoutingPipeline:
                 session.execute(
                     delete(RoutingDecisionRecord).where(RoutingDecisionRecord.post_id == post_id)
                 )
+        # End the read transaction (and return the connection to the pool) right BEFORE the
+        # judge's LLM call, if there is one: no transaction may stay open across an external
+        # call (a rate-limit wait can be a minute). The job's combined write then opens a new,
+        # short transaction. Without a judge call, reads and write share one transaction.
+        result = self._engine.finish(ctx, prepared, before_external=session.commit)
         t_end = time.perf_counter()
         lat = result.metrics["latency_ms"]
         lat["total"] = round((t_end - t0) * 1000 + catalog_ms, 2)

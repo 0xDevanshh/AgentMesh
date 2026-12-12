@@ -5,8 +5,12 @@
   parsed, `prune_nulls`-ed and validated with the request's Pydantic model.
 - Tiers map to models (`GROQ_MODEL_FAST` / `GROQ_MODEL_QUALITY`); gpt-oss are reasoning models,
   so each tier sends a `reasoning_effort` (fast: low, quality: medium) unless set to "".
-- 20 s timeout; 429 and 5xx retried at most `llm_max_retries` times, honoring Retry-After; a
-  semaphore caps in-flight calls per process (rate limits). No streaming, no tools.
+- Rate limits: before sending, each call WAITS for capacity in its model's token bucket
+  (requests/min + tokens/min, app/llm/rate_limit.py), corrected by Groq's x-ratelimit-*
+  headers. A 429 is still retried (at most `llm_max_retries` times) after its Retry-After. The
+  total wait per call is capped (`llm_rate_limit_max_wait_seconds`); beyond it the call fails
+  with LLMRateLimited and the caller falls back. A semaphore caps in-flight calls per process.
+- 20 s request timeout. No streaming, no tools.
 - Every call is logged (task, tier, model, latency, tokens, outcome) and recorded in the current
   job's usage meter (app/llm/usage.py). Any failure raises LLMError; callers fall back
   deterministically (rules enricher, judge midpoint rule, responder skip).
@@ -25,6 +29,7 @@ import httpx
 from pydantic import SecretStr, ValidationError
 
 from app.llm.base import LLMError, LLMRefusal, LLMRequest, LLMTier, T
+from app.llm.rate_limit import ModelLimiter, WaitBudgetExceeded, estimate_tokens
 from app.llm.strict_schema import prune_nulls, to_strict_schema
 from app.llm.usage import CallRecord, record
 
@@ -70,8 +75,11 @@ class GroqLLM:
         timeout_seconds: float = 20.0,
         max_retries: int = 2,
         max_concurrency: int = 4,
+        limits: dict[LLMTier, tuple[int, int]] | None = None,  # tier -> (rpm, tpm)
+        max_wait_seconds: float = 60.0,
         transport: httpx.BaseTransport | None = None,
         sleep: Any = time.sleep,
+        clock: Any = time.monotonic,
     ) -> None:
         if not api_key.get_secret_value():
             raise LLMError("GROQ_API_KEY is not set")
@@ -83,6 +91,15 @@ class GroqLLM:
         self._max_retries = max_retries
         self._slots = threading.BoundedSemaphore(max_concurrency)
         self._sleep = sleep
+        self._max_wait = max_wait_seconds
+        # One limiter per MODEL (two tiers on the same model share its quota).
+        by_model: dict[str, ModelLimiter] = {}
+        self._limiters: dict[LLMTier, ModelLimiter] = {}
+        for tier, model in self._models.items():
+            rpm, tpm = (limits or {}).get(tier, (1_000_000, 1_000_000_000))
+            if model not in by_model:
+                by_model[model] = ModelLimiter(rpm=rpm, tpm=tpm, clock=clock, sleep=sleep)
+            self._limiters[tier] = by_model[model]
         self._http = httpx.Client(
             base_url=base_url,
             timeout=timeout_seconds,
@@ -123,10 +140,22 @@ class GroqLLM:
         t0 = time.perf_counter()
         usage: dict[str, Any] = {}
         outcome = "ok"
+        waits = [0.0]
+        limiter = self._limiters[request.tier]
+        estimate = estimate_tokens(len(request.system) + len(request.user), request.max_tokens)
         try:
+            try:
+                waits[0] += limiter.acquire(estimate, self._max_wait)
+            except WaitBudgetExceeded as exc:
+                waits[0] += exc.waited
+                raise LLMRateLimited(f"groq: {exc} (wait budget {self._max_wait:.0f} s)") from exc
             with self._slots:
-                data = self._post(self.body(request))
+                data = self._post(self.body(request), limiter, waits)
             usage = data.get("usage") or {}
+            actual = usage.get("total_tokens") or (
+                int(usage.get("prompt_tokens") or 0) + int(usage.get("completion_tokens") or 0)
+            )
+            limiter.settle(estimate, int(actual))
             return self._parse(request, data)
         except LLMSchemaError:
             outcome = "schema_error"
@@ -147,17 +176,28 @@ class GroqLLM:
             outcome = "http_error"
             raise
         finally:
-            self._log(request, t0, usage, outcome)
+            self._log(request, t0, usage, outcome, waits[0])
 
-    def _post(self, body: dict[str, Any]) -> dict[str, Any]:
+    def _post(
+        self, body: dict[str, Any], limiter: ModelLimiter, waits: list[float]
+    ) -> dict[str, Any]:
         for attempt in range(self._max_retries + 1):
             resp = self._http.post("/chat/completions", json=body)
+            limiter.observe(resp.headers)
             retryable = resp.status_code == 429 or resp.status_code >= 500
             if retryable and attempt < self._max_retries:
                 wait = _retry_after(resp, attempt)
+                if resp.status_code == 429:
+                    if waits[0] + wait > self._max_wait:
+                        raise LLMRateLimited(
+                            f"groq rate limited (429); Retry-After {wait:.0f} s exceeds the wait "
+                            f"budget: {_error_message(resp)}"
+                        )
+                    limiter.penalize(wait)  # other threads hold off too
                 log.info("groq %s, retry %d in %.1f s: %s", resp.status_code, attempt + 1, wait,
                          _error_message(resp)[:200])  # fmt: skip
                 self._sleep(wait)
+                waits[0] += wait
                 continue
             if resp.status_code == 429:
                 raise LLMRateLimited(
@@ -189,7 +229,12 @@ class GroqLLM:
             raise LLMSchemaError(f"groq output failed validation: {exc}") from exc
 
     def _log(
-        self, request: LLMRequest[Any], t0: float, usage: dict[str, Any], outcome: str
+        self,
+        request: LLMRequest[Any],
+        t0: float,
+        usage: dict[str, Any],
+        outcome: str,
+        wait_s: float = 0.0,
     ) -> None:
         prompt = int(usage.get("prompt_tokens") or 0)
         completion = int(usage.get("completion_tokens") or 0)
@@ -203,11 +248,13 @@ class GroqLLM:
             completion_tokens=completion,
             cost_usd=(prompt * price_in + completion * price_out) / 1_000_000,
             outcome=outcome,
+            wait_ms=wait_s * 1000,
         )
         record(rec)
-        log.info("llm call task=%s tier=%s model=%s latency_ms=%.0f prompt_tokens=%d "
+        log.info("llm call task=%s tier=%s model=%s latency_ms=%.0f wait_ms=%.0f prompt_tokens=%d "
                  "completion_tokens=%d cost_usd=%.6f outcome=%s", rec.task, rec.tier, rec.model,
-                 rec.latency_ms, prompt, completion, rec.cost_usd, outcome)  # fmt: skip
+                 rec.latency_ms, rec.wait_ms, prompt, completion, rec.cost_usd,
+                 outcome)  # fmt: skip
 
 
 def _error_message(resp: httpx.Response) -> str:

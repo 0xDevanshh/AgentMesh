@@ -13,8 +13,8 @@ from typing import Any
 from pydantic import ValidationError
 
 from app.llm.base import LLMError, LLMRequest, LLMTier, T
-from app.llm.mock_judge import judge_relevance
-from app.llm.mock_responder import responder_decide, responder_draft
+from app.llm.mock_judge import judge_batch
+from app.llm.mock_responder import responder_respond
 from app.llm.usage import CallRecord, record
 from app.routing.taxonomy import CATEGORY_BY_ID, match_categories
 
@@ -102,9 +102,8 @@ class MockLLM:
         self._handlers: dict[str, Handler] = {
             "profile_suggestion": _profile_suggestion,
             "enrich_post": _enrich_post,
-            "judge_relevance": judge_relevance,
-            "responder_decide": responder_decide,
-            "responder_draft": responder_draft,
+            "judge_relevance": judge_batch,
+            "responder_respond": responder_respond,
         }
         if handlers:
             self._handlers.update(handlers)
