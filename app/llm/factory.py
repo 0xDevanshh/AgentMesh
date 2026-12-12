@@ -35,5 +35,9 @@ def build_llm(settings: Settings) -> LLMClient:
                 LLMTier.QUALITY: (settings.groq_rpm_quality, settings.groq_tpm_quality),
             },
             max_wait_seconds=settings.llm_rate_limit_max_wait_seconds,
+            estimate_margins={
+                LLMTier.FAST: settings.groq_estimate_margin_fast,
+                LLMTier.QUALITY: settings.groq_estimate_margin_quality,
+            },
         )
     return MockLLM()

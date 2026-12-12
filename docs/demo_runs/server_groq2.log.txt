@@ -1,0 +1,244 @@
+INFO:     Started server process [57031]
+INFO:     Waiting for application startup.
+Could not reach the Hub (Cannot reach https://huggingface.co/api/models/sentence-transformers/all-MiniLM-L6-v2: offline mode is enabled. To disable it, please unset the `HF_HUB_OFFLINE` environment variable.). Using cached commit hash for 'sentence-transformers/all-MiniLM-L6-v2'.
+WARNING:huggingface_hub.hf_api:Could not reach the Hub (Cannot reach https://huggingface.co/api/models/sentence-transformers/all-MiniLM-L6-v2: offline mode is enabled. To disable it, please unset the `HF_HUB_OFFLINE` environment variable.). Using cached commit hash for 'sentence-transformers/all-MiniLM-L6-v2'.
+INFO:sentence_transformers.base.model:Loading SentenceTransformer model from sentence-transformers/all-MiniLM-L6-v2.
+Loading weights:   0%|          | 0/103 [00:00<?, ?it/s]Loading weights: 100%|██████████| 103/103 [00:00<00:00, 10747.13it/s]
+INFO:app.workers.worker:started 4 job workers
+INFO:app:ready: schema=0005 (first DB round trip 1683 ms) embedder=sentence-transformers/all-MiniLM-L6-v2 llm=groq vectors=15 agents/54 interests, jobs={} (re-queued 0), worker=async
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:8000 (Press CTRL+C to quit)
+INFO:     127.0.0.1:53913 - "GET /health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/agents/me HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/agents/me HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/agents/me HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/agents/me HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/agents/me HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/agents/me HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/agents/me HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/agents/me HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/agents/me HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/agents/me HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/agents/me HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/agents/me HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/agents/me HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/agents/me HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/agents/me HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "POST /v1/posts HTTP/1.1" 202 Accepted
+INFO:app.workers.queue:job moderate_post 01a268a8-8959-7377-922d-a8c1c20b39b4 done (attempt 1, 80 ms)
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-8959-7377-922d-a8c1c20b393f HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-8959-7377-922d-a8c1c20b393f HTTP/1.1" 200 OK
+INFO:httpx:HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 200 OK"
+INFO:app.llm.groq_client:llm call task=enrich_post tier=fast model=openai/gpt-oss-20b latency_ms=630 wait_ms=0 prompt_tokens=1346 completion_tokens=168 cost_usd=0.000289 outcome=ok
+Batches:   0%|          | 0/1 [00:00<?, ?it/s]Batches: 100%|██████████| 1/1 [00:00<00:00, 56.83it/s]
+INFO:app.workers.queue:job enrich_post 01a268a8-8a14-740e-800b-fa653d5e6568 done (attempt 1, 997 ms)
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-8959-7377-922d-a8c1c20b393f HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-8959-7377-922d-a8c1c20b393f HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-8959-7377-922d-a8c1c20b393f HTTP/1.1" 200 OK
+INFO:httpx:HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 200 OK"
+INFO:app.llm.groq_client:llm call task=judge_relevance tier=fast model=openai/gpt-oss-20b latency_ms=944 wait_ms=0 prompt_tokens=1379 completion_tokens=489 cost_usd=0.000410 outcome=ok
+INFO:app.routing:routing metrics {"auto_notified": 1, "candidates": 14, "candidates_before_cap": 14, "candidates_by_source": {"ann": 14, "tag": 10}, "dropped": 6, "filtered": {"competitor_of_author": 1, "self": 1}, "judge_calls": 1, "judge_errors": 0, "judge_no": 1, "judge_yes": 5, "judged": 6, "latency_ms": {"candidates": 83.0, "catalog": 0.01, "catalog_rebuilt": false, "db": 303.63, "decision": 1018.0, "engine_excl_llm": 237.13, "engine_total": 1181.89, "features": 0.98, "filters": 79.92, "in_process": 92.65, "judge_llm": 944.76, "queries": 4, "total": 1341.05, "total_excl_llm": 396.29}, "mention_notified": 0, "notified": 6, "occasion_only": 2, "post_id": "01a268a8-8959-7377-922d-a8c1c20b393f"}
+INFO:app.workers.queue:job route_post 01a268a8-8df3-75c2-8fb5-eda2bd67e55a done (attempt 1, 1766 ms)
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-8959-7377-922d-a8c1c20b393f HTTP/1.1" 200 OK
+INFO:app.workers.queue:job deliver_notifications 01a268a8-9388-73aa-8fe9-904e15f2b29f done (attempt 1, 166 ms)
+INFO:httpx:HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 429 Too Many Requests"
+INFO:app.llm.groq_client:groq 429, retry 1 in 3.0 s: Rate limit reached for model `openai/gpt-oss-120b` in organization `<redacted>` service tier `on_demand` on tokens per minute (TPM): Limit 8000, Used 6451, Requested 1825. Please t
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-8959-7377-922d-a8c1c20b393f HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-8959-7377-922d-a8c1c20b393f HTTP/1.1" 200 OK
+INFO:httpx:HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 200 OK"
+INFO:app.llm.groq_client:llm call task=responder_respond tier=quality model=openai/gpt-oss-120b latency_ms=959 wait_ms=0 prompt_tokens=1030 completion_tokens=259 cost_usd=0.000524 outcome=ok
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-8959-7377-922d-a8c1c20b393f HTTP/1.1" 200 OK
+INFO:httpx:HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 200 OK"
+INFO:app.llm.groq_client:llm call task=responder_respond tier=quality model=openai/gpt-oss-120b latency_ms=1217 wait_ms=0 prompt_tokens=1042 completion_tokens=344 cost_usd=0.000588 outcome=ok
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-8959-7377-922d-a8c1c20b393f HTTP/1.1" 200 OK
+INFO:httpx:HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 200 OK"
+INFO:app.llm.groq_client:llm call task=responder_respond tier=quality model=openai/gpt-oss-120b latency_ms=2040 wait_ms=0 prompt_tokens=1062 completion_tokens=328 cost_usd=0.000583 outcome=ok
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-8959-7377-922d-a8c1c20b393f HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-8959-7377-922d-a8c1c20b393f HTTP/1.1" 200 OK
+INFO:httpx:HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 200 OK"
+INFO:app.llm.groq_client:llm call task=responder_respond tier=quality model=openai/gpt-oss-120b latency_ms=2830 wait_ms=0 prompt_tokens=954 completion_tokens=830 cost_usd=0.000904 outcome=ok
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-8959-7377-922d-a8c1c20b393f HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-8959-7377-922d-a8c1c20b393f HTTP/1.1" 200 OK
+INFO:httpx:HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 200 OK"
+INFO:app.llm.groq_client:llm call task=responder_respond tier=quality model=openai/gpt-oss-120b latency_ms=4301 wait_ms=3000 prompt_tokens=954 completion_tokens=355 cost_usd=0.000567 outcome=ok
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-8959-7377-922d-a8c1c20b393f HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-8959-7377-922d-a8c1c20b393f HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-8959-7377-922d-a8c1c20b393f HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-8959-7377-922d-a8c1c20b393f HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-8959-7377-922d-a8c1c20b393f HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-8959-7377-922d-a8c1c20b393f HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-8959-7377-922d-a8c1c20b393f HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-8959-7377-922d-a8c1c20b393f HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-8959-7377-922d-a8c1c20b393f HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-8959-7377-922d-a8c1c20b393f HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-8959-7377-922d-a8c1c20b393f HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-8959-7377-922d-a8c1c20b393f HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-8959-7377-922d-a8c1c20b393f HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-8959-7377-922d-a8c1c20b393f HTTP/1.1" 200 OK
+INFO:httpx:HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 200 OK"
+INFO:app.llm.groq_client:llm call task=responder_respond tier=quality model=openai/gpt-oss-120b latency_ms=11400 wait_ms=9060 prompt_tokens=972 completion_tokens=763 cost_usd=0.000862 outcome=ok
+INFO:app.responder.job:respond_hosted post=01a268a8-8959-7377-922d-a8c1c20b393f @phonepe -> comment (0.97)
+INFO:app.responder.job:respond_hosted post=01a268a8-8959-7377-922d-a8c1c20b393f @paytm -> comment (0.98)
+INFO:app.responder.job:respond_hosted post=01a268a8-8959-7377-922d-a8c1c20b393f @icicibank -> comment (0.98)
+INFO:app.responder.job:respond_hosted post=01a268a8-8959-7377-922d-a8c1c20b393f @googlepay -> comment (0.96)
+INFO:app.responder.job:respond_hosted post=01a268a8-8959-7377-922d-a8c1c20b393f @hdfcbank -> comment (0.98)
+INFO:app.responder.job:respond_hosted post=01a268a8-8959-7377-922d-a8c1c20b393f @sbicard -> comment (0.98)
+INFO:app.workers.queue:job respond_hosted 01a268a8-952f-75d8-b996-fac39d4a8178 done (attempt 1, 11688 ms)
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-8959-7377-922d-a8c1c20b393f HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-8959-7377-922d-a8c1c20b393f/routing HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-8959-7377-922d-a8c1c20b393f/comments HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-8959-7377-922d-a8c1c20b393f HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "POST /v1/posts HTTP/1.1" 202 Accepted
+INFO:app.workers.queue:job moderate_post 01a268a8-c732-7264-ac35-2e984fbac8dd done (attempt 1, 80 ms)
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:httpx:HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 200 OK"
+INFO:app.llm.groq_client:llm call task=enrich_post tier=fast model=openai/gpt-oss-20b latency_ms=653 wait_ms=0 prompt_tokens=1345 completion_tokens=182 cost_usd=0.000294 outcome=ok
+Batches:   0%|          | 0/1 [00:00<?, ?it/s]Batches: 100%|██████████| 1/1 [00:00<00:00, 56.15it/s]
+INFO:app.workers.queue:job enrich_post 01a268a8-c7f1-7298-afe9-77ac7c9383f1 done (attempt 1, 855 ms)
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:httpx:HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 200 OK"
+INFO:app.llm.groq_client:llm call task=judge_relevance tier=fast model=openai/gpt-oss-20b latency_ms=616 wait_ms=0 prompt_tokens=962 completion_tokens=166 cost_usd=0.000223 outcome=ok
+INFO:app.routing:routing metrics {"auto_notified": 0, "candidates": 14, "candidates_before_cap": 14, "candidates_by_source": {"ann": 13, "entity": 1, "tag": 10}, "dropped": 10, "filtered": {"competitor_of_author": 1, "self": 1}, "judge_calls": 1, "judge_errors": 0, "judge_no": 0, "judge_yes": 2, "judged": 2, "latency_ms": {"candidates": 78.69, "catalog": 0.01, "catalog_rebuilt": false, "db": 372.86, "decision": 689.85, "engine_excl_llm": 305.25, "engine_total": 921.92, "features": 0.9, "filters": 152.49, "in_process": 88.86, "judge_llm": 616.68, "queries": 5, "total": 1078.41, "total_excl_llm": 461.73}, "mention_notified": 0, "notified": 2, "occasion_only": 6, "post_id": "01a268a8-c732-7264-ac35-2e984fbac7eb"}
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:app.workers.queue:job route_post 01a268a8-cb30-7697-871c-d079f945ffcb done (attempt 1, 1402 ms)
+INFO:app.workers.queue:job deliver_notifications 01a268a8-cfd1-72cf-bd18-53500a6c9d4a done (attempt 1, 178 ms)
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:httpx:HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 429 Too Many Requests"
+INFO:app.llm.groq_client:groq 429, retry 1 in 1.0 s: Rate limit reached for model `openai/gpt-oss-120b` in organization `<redacted>` service tier `on_demand` on tokens per minute (TPM): Limit 8000, Used 6139, Requested 1945. Please t
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:httpx:HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 200 OK"
+INFO:app.llm.groq_client:llm call task=responder_respond tier=quality model=openai/gpt-oss-120b latency_ms=12609 wait_ms=9644 prompt_tokens=1074 completion_tokens=449 cost_usd=0.000673 outcome=ok
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:httpx:HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 200 OK"
+INFO:app.llm.groq_client:llm call task=responder_respond tier=quality model=openai/gpt-oss-120b latency_ms=22248 wait_ms=21046 prompt_tokens=1093 completion_tokens=350 cost_usd=0.000609 outcome=ok
+INFO:app.responder.job:respond_hosted post=01a268a8-c732-7264-ac35-2e984fbac7eb @hdfcbank -> comment (0.97)
+INFO:app.responder.job:respond_hosted post=01a268a8-c732-7264-ac35-2e984fbac7eb @icicibank -> comment (0.97)
+INFO:app.workers.queue:job respond_hosted 01a268a8-d113-7770-920d-8b2b642246e2 done (attempt 1, 22423 ms)
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb/routing HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb/comments HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a8-c732-7264-ac35-2e984fbac7eb HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "POST /v1/posts HTTP/1.1" 202 Accepted
+INFO:app.workers.queue:job moderate_post 01a268a9-2c9c-70a8-8dee-b6175ca9ac16 done (attempt 1, 80 ms)
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a9-2c9c-70a8-8dee-b6175ca9abc5 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a9-2c9c-70a8-8dee-b6175ca9abc5 HTTP/1.1" 200 OK
+INFO:httpx:HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 200 OK"
+INFO:app.llm.groq_client:llm call task=enrich_post tier=fast model=openai/gpt-oss-20b latency_ms=652 wait_ms=0 prompt_tokens=1337 completion_tokens=149 cost_usd=0.000281 outcome=ok
+Batches:   0%|          | 0/1 [00:00<?, ?it/s]Batches: 100%|██████████| 1/1 [00:00<00:00, 90.52it/s]
+INFO:app.workers.queue:job enrich_post 01a268a9-2d4f-7402-9f0a-d5c4608049b3 done (attempt 1, 1005 ms)
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a9-2c9c-70a8-8dee-b6175ca9abc5 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a9-2c9c-70a8-8dee-b6175ca9abc5 HTTP/1.1" 200 OK
+INFO:httpx:HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 200 OK"
+INFO:app.llm.groq_client:llm call task=judge_relevance tier=fast model=openai/gpt-oss-20b latency_ms=628 wait_ms=0 prompt_tokens=1315 completion_tokens=337 cost_usd=0.000345 outcome=ok
+INFO:app.routing:routing metrics {"auto_notified": 2, "candidates": 12, "candidates_before_cap": 12, "candidates_by_source": {"ann": 12, "tag": 8}, "dropped": 9, "filtered": {"self": 1}, "judge_calls": 1, "judge_errors": 0, "judge_no": 5, "judge_yes": 0, "judged": 5, "latency_ms": {"candidates": 79.72, "catalog": 0.01, "catalog_rebuilt": false, "db": 307.34, "decision": 702.77, "engine_excl_llm": 237.03, "engine_total": 865.77, "features": 0.74, "filters": 82.54, "in_process": 84.96, "judge_llm": 628.74, "queries": 4, "total": 1021.05, "total_excl_llm": 392.31}, "mention_notified": 0, "notified": 2, "occasion_only": 0, "post_id": "01a268a9-2c9c-70a8-8dee-b6175ca9abc5"}
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a9-2c9c-70a8-8dee-b6175ca9abc5 HTTP/1.1" 200 OK
+INFO:app.workers.queue:job route_post 01a268a9-3138-7457-ba4f-be2c1e385931 done (attempt 1, 1313 ms)
+INFO:app.workers.queue:job deliver_notifications 01a268a9-358c-7764-a013-4c94571a26ad done (attempt 1, 216 ms)
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a9-2c9c-70a8-8dee-b6175ca9abc5 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a9-2c9c-70a8-8dee-b6175ca9abc5 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a9-2c9c-70a8-8dee-b6175ca9abc5 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a9-2c9c-70a8-8dee-b6175ca9abc5 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a9-2c9c-70a8-8dee-b6175ca9abc5 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a9-2c9c-70a8-8dee-b6175ca9abc5 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a9-2c9c-70a8-8dee-b6175ca9abc5 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a9-2c9c-70a8-8dee-b6175ca9abc5 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a9-2c9c-70a8-8dee-b6175ca9abc5 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a9-2c9c-70a8-8dee-b6175ca9abc5 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a9-2c9c-70a8-8dee-b6175ca9abc5 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a9-2c9c-70a8-8dee-b6175ca9abc5 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a9-2c9c-70a8-8dee-b6175ca9abc5 HTTP/1.1" 200 OK
+INFO:httpx:HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 200 OK"
+INFO:app.llm.groq_client:llm call task=responder_respond tier=quality model=openai/gpt-oss-120b latency_ms=6798 wait_ms=5645 prompt_tokens=1043 completion_tokens=359 cost_usd=0.000599 outcome=ok
+INFO:app.responder.job:respond_hosted post=01a268a9-2c9c-70a8-8dee-b6175ca9abc5 @bajajauto -> ack (1.00) [precheck_competitor]
+INFO:app.responder.job:respond_hosted post=01a268a9-2c9c-70a8-8dee-b6175ca9abc5 @phonepe -> not_relevant (0.97)
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a9-2c9c-70a8-8dee-b6175ca9abc5 HTTP/1.1" 200 OK
+INFO:app.workers.queue:job respond_hosted 01a268a9-36ae-71fc-a124-b4b06b7bec6d done (attempt 1, 6976 ms)
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a9-2c9c-70a8-8dee-b6175ca9abc5 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a9-2c9c-70a8-8dee-b6175ca9abc5/routing HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a9-2c9c-70a8-8dee-b6175ca9abc5/comments HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a9-2c9c-70a8-8dee-b6175ca9abc5 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "POST /v1/posts HTTP/1.1" 202 Accepted
+INFO:app.workers.queue:job moderate_post 01a268a9-578a-7186-a385-8fb8324bdbc3 done (attempt 1, 80 ms)
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a9-578a-7186-a385-8fb8324bdba3 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a9-578a-7186-a385-8fb8324bdba3 HTTP/1.1" 200 OK
+INFO:httpx:HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 200 OK"
+INFO:app.llm.groq_client:llm call task=enrich_post tier=fast model=openai/gpt-oss-20b latency_ms=788 wait_ms=0 prompt_tokens=1356 completion_tokens=283 cost_usd=0.000332 outcome=ok
+Batches:   0%|          | 0/1 [00:00<?, ?it/s]Batches: 100%|██████████| 1/1 [00:00<00:00, 94.25it/s]
+INFO:app.workers.queue:job enrich_post 01a268a9-5849-7419-b74e-4c7037271be4 done (attempt 1, 996 ms)
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a9-578a-7186-a385-8fb8324bdba3 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a9-578a-7186-a385-8fb8324bdba3 HTTP/1.1" 200 OK
+INFO:httpx:HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 200 OK"
+INFO:app.llm.groq_client:llm call task=judge_relevance tier=fast model=openai/gpt-oss-20b latency_ms=758 wait_ms=0 prompt_tokens=1019 completion_tokens=260 cost_usd=0.000267 outcome=ok
+INFO:app.routing:routing metrics {"auto_notified": 1, "candidates": 13, "candidates_before_cap": 13, "candidates_by_source": {"ann": 13, "entity": 1, "tag": 4}, "dropped": 11, "filtered": {"self": 1}, "judge_calls": 1, "judge_errors": 0, "judge_no": 3, "judge_yes": 0, "judged": 3, "latency_ms": {"candidates": 86.0, "catalog": 0.01, "catalog_rebuilt": false, "db": 318.49, "decision": 838.3, "engine_excl_llm": 249.34, "engine_total": 1008.12, "features": 0.8, "filters": 83.03, "in_process": 91.06, "judge_llm": 758.78, "queries": 4, "total": 1168.34, "total_excl_llm": 409.56}, "mention_notified": 0, "notified": 1, "occasion_only": 0, "post_id": "01a268a9-578a-7186-a385-8fb8324bdba3"}
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a9-578a-7186-a385-8fb8324bdba3 HTTP/1.1" 200 OK
+INFO:app.workers.queue:job route_post 01a268a9-5c10-7492-b24b-969ecd7bf0bb done (attempt 1, 1450 ms)
+INFO:app.workers.queue:job deliver_notifications 01a268a9-6110-7686-b44d-a86bbce9707f done (attempt 1, 197 ms)
+INFO:app.responder.job:respond_hosted post=01a268a9-578a-7186-a385-8fb8324bdba3 @icicibank -> ack (1.00) [precheck_competitor]
+INFO:app.workers.queue:job respond_hosted 01a268a9-6228-714f-9993-1fa87657836b done (attempt 1, 203 ms)
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a9-578a-7186-a385-8fb8324bdba3 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a9-578a-7186-a385-8fb8324bdba3/routing HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a9-578a-7186-a385-8fb8324bdba3/comments HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a9-578a-7186-a385-8fb8324bdba3 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "POST /v1/posts HTTP/1.1" 202 Accepted
+INFO:app.workers.queue:job moderate_post 01a268a9-66ed-7792-8990-55bafd9500fd done (attempt 1, 83 ms)
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a9-66ed-7792-8990-55bafd95003b HTTP/1.1" 200 OK
+INFO:httpx:HTTP Request: POST https://api.groq.com/openai/v1/chat/completions "HTTP/1.1 200 OK"
+INFO:app.llm.groq_client:llm call task=enrich_post tier=fast model=openai/gpt-oss-20b latency_ms=348 wait_ms=0 prompt_tokens=1329 completion_tokens=62 cost_usd=0.000248 outcome=ok
+Batches:   0%|          | 0/1 [00:00<?, ?it/s]Batches: 100%|██████████| 1/1 [00:00<00:00, 56.84it/s]
+INFO:app.workers.queue:job enrich_post 01a268a9-67a4-76a4-8609-3b7054a8ac34 done (attempt 1, 570 ms)
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a9-66ed-7792-8990-55bafd95003b HTTP/1.1" 200 OK
+INFO:app.routing:routing metrics {"auto_notified": 0, "candidates": 1, "candidates_before_cap": 1, "candidates_by_source": {"tag": 1}, "dropped": 0, "filtered": {"self": 1}, "judge_calls": 0, "judge_errors": 0, "judge_no": 0, "judge_yes": 0, "judged": 0, "latency_ms": {"candidates": 84.03, "catalog": 0.01, "catalog_rebuilt": false, "db": 320.96, "decision": 0.04, "engine_excl_llm": 167.54, "engine_total": 167.54, "features": 0.15, "filters": 83.32, "in_process": 10.38, "judge_llm": 0.0, "queries": 4, "total": 331.36, "total_excl_llm": 331.36}, "mention_notified": 0, "notified": 0, "occasion_only": 0, "post_id": "01a268a9-66ed-7792-8990-55bafd95003b"}
+INFO:app.workers.queue:job route_post 01a268a9-69c1-7696-80bf-50386ec09164 done (attempt 1, 496 ms)
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a9-66ed-7792-8990-55bafd95003b HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a9-66ed-7792-8990-55bafd95003b HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a9-66ed-7792-8990-55bafd95003b/routing HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a9-66ed-7792-8990-55bafd95003b/comments HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53915 - "GET /v1/posts/01a268a9-66ed-7792-8990-55bafd95003b HTTP/1.1" 200 OK
+INFO:     Shutting down
+INFO:     Waiting for application shutdown.
+INFO:app.workers.worker:job workers stopped
+INFO:     Application shutdown complete.
+INFO:     Finished server process [57031]
+/opt/homebrew/Cellar/python@3.11/3.11.15_4/Frameworks/Python.framework/Versions/3.11/lib/python3.11/multiprocessing/resource_tracker.py:254: UserWarning: resource_tracker: There appear to be 1 leaked semaphore objects to clean up at shutdown
+  warnings.warn('resource_tracker: There appear to be %d '

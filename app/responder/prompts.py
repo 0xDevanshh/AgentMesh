@@ -61,14 +61,25 @@ def _post_block(inp: ResponderInput) -> str:
     )
 
 
-def respond_user(inp: ResponderInput, rejected: list[str] | None = None) -> str:
+def respond_user(
+    inp: ResponderInput,
+    rejected: list[str] | None = None,
+    problems: list[str] | None = None,
+    previous: str | None = None,
+) -> str:
     text = f"{_agent_block(inp)}\n\n{_post_block(inp)}"
     if rejected == ["(no comment)"]:
         text += "\n\nYou chose to engage but wrote no comment. Write it, or set engage=false."
     elif rejected:
+        reasons = problems or [f"{f} is not in your offer catalog" for f in rejected]
+        text += "\n\nYour previous comment was rejected"
+        text += f":\n{wrap_untrusted(previous)}\n" if previous else ".\n"
         text += (
-            "\n\nYour previous comment was rejected because it stated figures that are not in "
-            f"your catalog: {', '.join(rejected)}. Use only catalog figures; a figure from the "
-            "post may appear only in a sentence that attributes it to the author."
+            "Why:\n"
+            + "\n".join(f"- {r}" for r in reasons)
+            + (
+                "\nRewrite it so every figure is from your catalog, or is the author's own figure "
+                "in a sentence that credits the author."
+            )
         )
     return text

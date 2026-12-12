@@ -21,7 +21,7 @@ from typing import Any
 
 from app.llm.base import LLMClient, LLMError, LLMRequest, LLMTier
 from app.llm.usage import record_fallback
-from app.responder.grounding import ungrounded
+from app.responder.grounding import grounding_problems
 from app.responder.prompts import RESPOND_SYSTEM, respond_user
 from app.responder.schemas import (
     Action,
@@ -37,7 +37,9 @@ RESPOND_TASK = "responder_respond"
 NO_COMMENT = "(no comment)"
 
 
-def _data(inp: ResponderInput, rejected: list[str] | None = None) -> dict[str, Any]:
+def _data(
+    inp: ResponderInput, rejected: list[str] | None = None, problems: list[str] | None = None
+) -> dict[str, Any]:
     """Structured view for the mock provider (real providers read the prompts)."""
     return {
         "handle": inp.agent_handle,
@@ -53,6 +55,8 @@ def _data(inp: ResponderInput, rejected: list[str] | None = None) -> dict[str, A
         "occasion": inp.occasion,
         "angle": inp.angle,
         "rejected": rejected or [],
+        "problems": problems or [],
+        "previous_comment": None,
     }
 
 
@@ -61,15 +65,23 @@ class Responder:
         self._llm = llm
         self._not_relevant_confidence = not_relevant_confidence
 
-    def reply(self, inp: ResponderInput, rejected: list[str] | None = None) -> EngageReply:
+    def reply(
+        self,
+        inp: ResponderInput,
+        rejected: list[str] | None = None,
+        problems: list[str] | None = None,
+        previous: str | None = None,
+    ) -> EngageReply:
+        data = _data(inp, rejected, problems)
+        data["previous_comment"] = previous
         return self._llm.complete(
             LLMRequest(
                 task=RESPOND_TASK,
                 schema=EngageReply,
                 system=RESPOND_SYSTEM,
-                user=respond_user(inp, rejected),
+                user=respond_user(inp, rejected, problems, previous),
                 tier=LLMTier.QUALITY,
-                data=_data(inp, rejected),
+                data=data,
                 max_tokens=700,
             )
         )
@@ -96,11 +108,13 @@ class Responder:
             )
 
         calls, rejected = 0, None
+        problems: list[str] | None = None
+        previous: str | None = None
         decided: EngageReply | None = None
         for _ in range(2):  # first answer + one redraft
             calls += 1
             try:
-                reply = self.reply(inp, rejected)
+                reply = self.reply(inp, rejected, problems, previous)
             except LLMError as exc:
                 if decided is None:
                     record_fallback(RESPOND_TASK, f"ack @{inp.agent_handle} ({exc})")
@@ -128,13 +142,15 @@ class Responder:
             decided = decided or reply
             text = (reply.comment or "").strip()
             if not text:
-                rejected = [NO_COMMENT]
+                rejected, problems = [NO_COMMENT], None
                 continue
-            bad = ungrounded(
+            found = grounding_problems(
                 text, inp.offers, inp.post_text, (inp.author_display_name, inp.author_handle)
             )
-            if bad:
-                rejected = bad
+            if found:
+                rejected = [p.figure for p in found]
+                problems = [p.message for p in found]
+                previous = text
                 continue
             verdict = moderate_comment(text)
             if not verdict.allowed:

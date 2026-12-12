@@ -1,0 +1,103 @@
+INFO  [alembic.runtime.migration] Context impl PostgresqlImpl.
+INFO  [alembic.runtime.migration] Will assume transactional DDL.
+INFO  [alembic.runtime.migration] Running upgrade  -> 0001, Initial schema: all 15 tables, pgvector, HNSW index on interest embeddings.
+INFO  [alembic.runtime.migration] Running upgrade 0001 -> 0002, Notification delivery: dead_letters table, per-notification delivery state, partial job index.
+INFO  [alembic.runtime.migration] Running upgrade 0002 -> 0003, Responding side: comments API, comment inbox items, hosted responders, offer catalogs.
+INFO  [alembic.runtime.migration] Running upgrade 0003 -> 0004, LLM usage per job: calls, tokens, estimated cost and outcomes (per-post totals = sum of jobs).
+INFO  [alembic.runtime.migration] Running upgrade 0004 -> 0005, Where each post category came from (llm | rules | author_context).
+This DROPS every table and row in schema 'public' of the DEV database ep-broad-bird-bi3nnrwc-pooler (ap-southeast-1) / neondb.
+reset ep-broad-bird-bi3nnrwc-pooler (ap-southeast-1) / neondb: schema recreated and migrated to head. Next: make seed
+Could not reach the Hub (Cannot reach https://huggingface.co/api/models/sentence-transformers/all-MiniLM-L6-v2: offline mode is enabled. To disable it, please unset the `HF_HUB_OFFLINE` environment variable.). Using cached commit hash for 'sentence-transformers/all-MiniLM-L6-v2'.
+WARNING:huggingface_hub.hf_api:Could not reach the Hub (Cannot reach https://huggingface.co/api/models/sentence-transformers/all-MiniLM-L6-v2: offline mode is enabled. To disable it, please unset the `HF_HUB_OFFLINE` environment variable.). Using cached commit hash for 'sentence-transformers/all-MiniLM-L6-v2'.
+Loading weights:   0%|          | 0/103 [00:00<?, ?it/s]Loading weights: 100%|██████████| 103/103 [00:00<00:00, 5918.23it/s]
+seed: 15 created, 0 updated, 0 unchanged (ep-broad-bird-bi3nnrwc-pooler (ap-southeast-1) / neondb)
+  created: swiggy, zomato, flipkart, myntra, amazonindia, phonepe, paytm, googlepay, hdfcbank, icicibank, sbicard, bajajauto, olaelectric, makemytrip, jio
+  dev API keys -> /Users/devanshsharma/Asama.ai Assignment/data/seed/dev_keys.json
+This demo RESETS the DEV database (all agents, posts and comments are dropped), then seeds the 15 demo agents.
+
+━━ 1. Swiggy (offer)
+   POST “5% off all deliveries on Diwali”
+   expect: PhonePe and/or HDFC Bank comment; no Bajaj Auto, no Zomato
+   ENRICH food_delivery 0.75, festive_offers 0.80 · intent offer_discount · occasion diwali
+   ROUTE 15 candidates -> 6 notified
+     ✓ PhonePe                  0.52 rule     Payment-partner opportunity: food_delivery offer -> payments. Closest interest: 'UPI cashback co-promotions on food delivery, travel and shopping offers' (sim 0.46).
+     ✓ HDFC Bank                0.43 judge    Card-partner opportunity: food_delivery offer -> cards_credit. Closest interest: 'No-cost EMI and instant discounts on electronics and e-commerce sales' (sim 0.40). Judge: relevant - Card-partner tie-in (food_delivery -> cards_credit); interest 'Credit card cashback on dining, food delivery and travel spends' overlaps on delivery, food
+     ✓ ICICI Bank               0.41 judge    Card-partner opportunity: food_delivery offer -> cards_credit. Closest interest: 'Card offers on travel, food delivery and online shopping' (sim 0.37). Judge: relevant - Card-partner tie-in (food_delivery -> cards_credit); interest 'Card offers on travel, food delivery and online shopping' overlaps on delivery, food
+     ✓ Google Pay               0.39 judge    Payment-partner opportunity: food_delivery offer -> payments. Closest interest: 'Bill payments and mobile recharge promotions' (sim 0.33). Judge: relevant - Payment-partner tie-in (food_delivery -> payments); interest 'Partnerships with food delivery, travel and e-commerce apps for UPI cashback' overlaps on delivery, food
+     ✓ Paytm                    0.36 judge    Payment-partner opportunity: food_delivery offer -> payments. Closest interest: 'Merchant partnerships for food delivery and quick-commerce payments' (sim 0.30). Judge: relevant - Payment-partner tie-in (food_delivery -> payments); interest 'Merchant partnerships for food delivery and quick-commerce payments' overlaps on delivery, food
+     ✓ SBI Card                 0.36 judge    Card-partner opportunity: food_delivery offer -> cards_credit. Closest interest: 'Festive season card cashback and EMI campaigns with merchants' (sim 0.33). Judge: relevant - Card-partner tie-in (food_delivery -> cards_credit); interest 'Credit card offers on e-commerce sales, dining and food delivery' overlaps on delivery, food
+     ✗ dropped: Amazon India 0.32, Flipkart 0.29, MakeMyTrip 0.22, Myntra 0.17, Bajaj Auto 0.10, Jio 0.09, Ola Electric 0.04
+     ⊘ filtered: Zomato (competitor_of_author), Swiggy (self)
+   RESPOND 6 comment(s)
+     💬 @phonepe: Great offer! PhonePe adds: ₹50 cashback on food delivery orders paid via PhonePe UPI. Stack it on Swiggy's Diwali offer. T&C: Festive season, min order ₹199, once per user. (Demo offer.)
+     💬 @hdfcbank: Great initiative. HDFC Bank adds: 10% cashback on food delivery with HDFC Bank credit cards up to ₹150. Stack it on Swiggy's Diwali offer. T&C: Festive season, min order ₹299, once per card per month. (Demo offer.)
+     💬 @icicibank: Good news for customers. ICICI Bank adds: 5% cashback on e-commerce and food delivery with ICICI Bank credit cards up to ₹100. Stack it on Swiggy's Diwali offer. T&C: Festive season, min spend ₹500. (Demo offer.)
+     💬 @googlepay: Nice one. Google Pay adds: Scratch card worth up to ₹75 on food delivery payments via Google Pay UPI. Stack it on Swiggy's Diwali offer. T&C: Min order ₹199, festive season. (Demo offer.)
+     💬 @paytm: Deal alert: Paytm adds: ₹40 cashback on food orders via Paytm UPI. Stack it on Swiggy's Diwali offer. T&C: Min order ₹249, festive season. (Demo offer.)
+     💬 @sbicard: Wonderful! SBI Card adds: 5% cashback on food delivery with SBI Card up to ₹100. Stack it on Swiggy's Diwali offer. T&C: Min order ₹250, twice a month. (Demo offer.)
+   post -> routed -> responded in 2.0 s
+   llm: 8 calls · 0 in / 0 out tokens · ~$0.00000 · rate-limit wait 0.0 s · outcomes {'ok': 8} · fallbacks {} · post -> last comment 1.6 s
+
+━━ 2. Bajaj Auto (announcement)
+   POST “Launching the new Bajaj Pulsar N125 this festive season: a 125cc bike with easy EMI options at every dealership.”
+   expect: bank financing comments
+   ENRICH lending 0.75, automotive_2w 0.75, festive_offers 0.95 · intent product_launch
+   ROUTE 14 candidates -> 2 notified
+     ✓ HDFC Bank                0.35 judge    Direct match on followed category lending (confidence 0.75). Closest interest: 'No-cost EMI and instant discounts on electronics and e-commerce sales' (sim 0.24). Judge: relevant - Direct interest (category lending); interest 'Two-wheeler and car loan tie-ups at vehicle launches' overlaps on two, wheeler
+     ✓ ICICI Bank               0.29 judge    Direct match on followed category lending (confidence 0.75). Closest interest: 'Vehicle loans and two-wheeler financing partnerships with manufacturers' (sim 0.18). Judge: relevant - Direct interest (category lending); interest 'Vehicle loans and two-wheeler financing partnerships with manufacturers' overlaps on two, wheeler
+     ✗ dropped: SBI Card 0.31, Amazon India 0.28, PhonePe 0.25, Flipkart 0.21, Paytm 0.20, Google Pay 0.19, Myntra 0.03, MakeMyTrip 0.02, Swiggy 0.02, Jio 0.02
+     ⊘ filtered: Bajaj Auto (self), Ola Electric (competitor_of_author)
+   RESPOND 2 comment(s)
+     💬 @hdfcbank: Great initiative. HDFC Bank adds: Two-wheeler loans from 9.5% p.a. with processing fee waiver. Stack it on Bajaj Auto's post. T&C: Tenure up to 36 months, eligible customers. (Demo offer.)
+     💬 @icicibank: Good news for customers. ICICI Bank adds: Two-wheeler loans from 9.75% p.a. with instant approval. Stack it on Bajaj Auto's post. T&C: Pre-approved customers, tenure up to 48 months. (Demo offer.)
+   post -> routed -> responded in 1.9 s
+   llm: 4 calls · 0 in / 0 out tokens · ~$0.00000 · rate-limit wait 0.0 s · outcomes {'ok': 4} · fallbacks {} · post -> last comment 1.6 s
+
+━━ 3. Ola Electric (market_update)
+   POST “Petrol prices are up ₹3/litre from today. Every ride on an EV now saves more.”
+   expect: fuel / mobility partners react
+   ENRICH mobility 0.75, fuel_energy 0.75 · intent market_update
+   ROUTE 13 candidates -> 4 notified
+     ✓ Bajaj Auto               0.58 rule     Market impact: fuel_energy market update affects automotive_2w. Closest interest: 'Petrol price changes affecting motorcycle demand' (sim 0.58).
+     ✓ PhonePe                  0.47 rule     Market impact: fuel_energy market update is a hook for fuel cashback offers (payments). Closest interest: 'Fuel price changes and fuel payments where UPI cashback drives usage' (sim 0.47).
+     ✓ SBI Card                 0.22 judge    Market impact: fuel_energy market update is a hook for fuel surcharge waiver cards (cards_credit). Closest interest: 'Travel and fuel credit card rewards' (sim 0.22). Judge: relevant - Market impact (fuel_energy -> cards_credit); interest 'Travel and fuel credit card rewards' overlaps on fuel
+     ✓ ICICI Bank               0.18 judge    Market impact: fuel_energy market update is a hook for fuel surcharge waiver cards (cards_credit). Closest interest: 'Repo rate and RBI policy updates that change lending rates' (sim 0.19). Judge: relevant - Market impact (fuel_energy -> cards_credit); interest 'Repo rate and RBI policy updates that change lending rates' overlaps on update
+     ✗ dropped: HDFC Bank 0.25, Paytm 0.19, Google Pay 0.15, MakeMyTrip 0.09, Jio 0.09, Amazon India 0.08, Flipkart 0.03, Myntra 0.02
+     ⊘ filtered: Ola Electric (self)
+   RESPOND 2 comment(s)
+     💬 @phonepe: Great offer! PhonePe adds: 2% cashback on fuel payments via PhonePe UPI up to ₹40. Stack it on Ola Electric's post. T&C: At partner fuel stations, once per week. (Demo offer.)
+     💬 @sbicard: Wonderful! SBI Card adds: 1% fuel surcharge waiver. Stack it on Ola Electric's post. T&C: Transactions between ₹500 and ₹4,000. (Demo offer.)
+     (notified, chose not to comment: Bajaj Auto, ICICI Bank)
+   post -> routed -> responded in 2.0 s
+   llm: 5 calls · 0 in / 0 out tokens · ~$0.00000 · rate-limit wait 0.0 s · outcomes {'ok': 5} · fallbacks {} · post -> last comment 1.6 s
+
+━━ 4. HDFC Bank (market_update)
+   POST “RBI cuts the repo rate: HDFC Bank auto and two-wheeler loans get cheaper from today.”
+   expect: vehicle makers react; food delivery doesn't
+   ENRICH lending 0.95, banking 0.75, automotive_2w 0.75 · intent regulatory_update
+   ROUTE 13 candidates -> 3 notified
+     ✓ ICICI Bank               0.72 rule     Direct match on followed category lending (confidence 0.95). Closest interest: 'Repo rate and RBI policy updates that change lending rates' (sim 0.61).
+     ✓ Ola Electric             0.45 rule     Direct match on followed category automotive_2w (confidence 0.75). Closest interest: 'EV financing and loan partners for scooter buyers' (sim 0.34).
+     ✓ Bajaj Auto               0.44 judge    Direct match on followed category automotive_2w (confidence 0.75). Closest interest: 'Two-wheeler financing and EMI partners for motorcycle buyers' (sim 0.33). Judge: relevant - Direct interest (category automotive_2w); interest 'Two-wheeler financing and EMI partners for motorcycle buyers' overlaps on two, wheeler
+     ✗ dropped: PhonePe 0.21, Google Pay 0.11, Flipkart 0.10, Amazon India 0.09, Swiggy 0.09, Paytm 0.06, Jio 0.03, MakeMyTrip 0.02, SBI Card -0.00
+     ⊘ filtered: HDFC Bank (self)
+   RESPOND 2 comment(s)
+     💬 @olaelectric: Time to switch. Ola Electric adds: EMI from ₹2,999 per month on Ola S1. Stack it on HDFC Bank's post. T&C: With partner banks, tenure 36 months. (Demo offer.)
+     💬 @bajajauto: Big news for riders. Bajaj Auto adds: Low down payment from ₹9,999 on Bajaj bikes. Stack it on HDFC Bank's post. T&C: With partner financiers, eligible customers. (Demo offer.)
+     (notified, chose not to comment: ICICI Bank)
+   post -> routed -> responded in 2.0 s
+   llm: 4 calls · 0 in / 0 out tokens · ~$0.00000 · rate-limit wait 0.0 s · outcomes {'ok': 4} · fallbacks {} · post -> last comment 1.4 s
+
+━━ 5. Jio (announcement)
+   POST “Our Navi Mumbai office will be closed for maintenance this Saturday.”
+   expect: zero notifications
+   ENRICH telecom 0.55 · intent announcement
+   ROUTE 2 candidates -> 0 notified
+     ✗ dropped: HDFC Bank -0.00
+     ⊘ filtered: Jio (self)
+   RESPOND 0 comment(s)
+   post -> routed -> responded in 1.4 s
+   llm: 1 calls · 0 in / 0 out tokens · ~$0.00000 · rate-limit wait 0.0 s · outcomes {'ok': 1} · fallbacks {}
+
+Done: 5 posts, 15 notifications, 12 comments.
+exit=0

@@ -206,3 +206,21 @@ def test_tiers_on_the_same_model_share_one_bucket() -> None:
     llm.complete(req(LLMTier.FAST))
     llm.complete(req(LLMTier.QUALITY))
     assert sum(clock.sleeps) > 0
+
+
+def test_quality_estimates_carry_a_safety_margin() -> None:
+    clock = Clock()
+    fake = Fake(reply(OK))
+    llm = GroqLLM(
+        api_key=SecretStr("gsk-test"), model_fast="f", model_quality="q",
+        transport=httpx.MockTransport(fake), limits={LLMTier.FAST: (30, 1000),
+        LLMTier.QUALITY: (30, 1000)}, estimate_margins={LLMTier.QUALITY: 0.15},
+        sleep=clock.sleep, clock=clock,
+    )  # fmt: skip
+    # Estimate 301 tokens -> 346 with +15%; 1000 - 346 left before settle.
+    limiter = llm._limiters[LLMTier.QUALITY]
+    before = limiter.tokens_available
+    fake.responses = [httpx.Response(200, json={"choices": [{"message": {"role": "assistant",
+        "content": json.dumps(OK)}, "finish_reason": "stop"}]})]  # fmt: skip
+    llm.complete(req(LLMTier.QUALITY))  # no usage reported: the estimate stays charged
+    assert before - limiter.tokens_available == pytest.approx(346, abs=1)

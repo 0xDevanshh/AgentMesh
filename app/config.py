@@ -61,6 +61,9 @@ class Settings(BaseSettings):
     groq_rpm_quality: int = Field(default=30, ge=1)
     groq_tpm_quality: int = Field(default=8000, ge=100)
     llm_rate_limit_max_wait_seconds: float = Field(default=60.0, ge=0)
+    # Safety margin on pre-call token estimates (quality model: 429s seen at +0% in Prompt 6).
+    groq_estimate_margin_fast: float = 0.0
+    groq_estimate_margin_quality: float = 0.15
 
     # Embeddings / vectors
     embedder: EmbedderName = "sentence_transformers"

@@ -55,7 +55,7 @@ classify what the post is actually about.
 Return:
 - categories: 0-3 entries {{name, confidence}}. `name` MUST be an id from the taxonomy below; \
 never invent ids. confidence is 0-1. Pick only categories the post is substantively about. \
-An offer or announcement is usually about the author's own business: include the author's \
+An offer or product launch is usually about the author's own business: include the author's \
 primary category when the post concerns it. Occasions (festivals, sale events) are modifiers: \
 tag them in addition to, never instead of, what is being offered. A post about nothing in the \
 taxonomy (an office notice) gets an empty list.

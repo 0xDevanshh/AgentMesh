@@ -208,3 +208,41 @@ def test_flipkart_does_not_engage_with_a_bike_launch() -> None:
     inp = ResponderInput(**{**inp.__dict__, "related_categories": ("insurance",)})
     out = Responder(llm).respond(inp)
     assert out.action is Action.ACK and out.log == "precheck_no_offer" and llm.calls == []
+
+
+PETROL = "Petrol prices are up ₹3/litre from today. Every ride on an EV now saves more."
+
+
+def test_phonepe_petrol_comment_passes_on_the_redraft_with_the_exact_reason() -> None:
+    # Groq's first draft quoted the post's ₹3/litre without crediting Ola Electric.
+    inp = make_input(text=PETROL, author="olaelectric", categories=("fuel_energy", "mobility"))
+    inp = ResponderInput(**{**inp.__dict__, "related_categories": ("payments",),
+                            "intent": "market_update", "occasion": None})  # fmt: skip
+    first = "With petrol up ₹3/litre, pay for fuel with PhonePe UPI and get 2% cashback up to ₹40."
+    fixed = (
+        "After Ola Electric's update that petrol is up ₹3/litre, pay for fuel with PhonePe UPI "
+        "and get 2% cashback up to ₹40."
+    )
+
+    def handler(data: Mapping[str, Any]) -> dict[str, Any]:
+        return reply(fixed if data["problems"] else first)
+
+    llm = MockLLM(handlers={RESPOND_TASK: handler})
+    out = Responder(llm).respond(inp)
+    assert out.action is Action.COMMENT and out.text == fixed and out.llm_calls == 2
+    redraft = llm.calls[1]
+    assert redraft.data["rejected"] == ["₹3"]
+    assert redraft.data["problems"] == [
+        "₹3/litre comes from the post; credit Ola Electric in that sentence"
+    ]
+    assert "₹3/litre comes from the post; credit Ola Electric in that sentence" in redraft.user
+    assert first in redraft.user  # the rejected draft is shown back (delimited)
+
+
+def test_a_figure_in_neither_source_is_explained_as_not_in_the_catalog() -> None:
+    from app.responder.grounding import grounding_problems
+
+    inp = make_input()
+    (problem,) = grounding_problems("PhonePe gives ₹999 back.", inp.offers, inp.post_text,
+                                    ("Swiggy", "swiggy"))  # fmt: skip
+    assert problem.message == "₹999 is not in your offer catalog; use only catalog figures"

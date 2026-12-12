@@ -356,3 +356,13 @@ def test_swiggy_diwali_always_includes_food_delivery_on_every_path() -> None:
     inp = make_input(author_categories=("food_delivery",))
     for llm in (MockLLM(), ScriptedLLM(LLMError("x"), LLMError("y"))):
         assert "food_delivery" in {c.name for c in enricher(llm).enrich(inp).data.categories}
+
+
+def test_author_context_is_not_applied_to_announcements() -> None:
+    notice = {**GOOD, "intent": "announcement", "categories": []}
+    out = enricher(ScriptedLLM(notice)).enrich(
+        make_input(
+            "Our office is closed for maintenance on Saturday", author_categories=("telecom",)
+        )
+    )
+    assert out.data.categories == [] and out.category_sources == {}

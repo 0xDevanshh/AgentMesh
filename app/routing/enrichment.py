@@ -7,7 +7,7 @@ claims too many categories is rejected outright (a typical prompt-injection symp
 `resolved_agent_id` is recomputed server-side, dates/regions are normalized. Zero categories is
 a valid answer (an office notice has no topic) and is not retried.
 
-Author context: an offer or announcement is about the author's own business. If the result has
+Author context: an offer or product launch is about the author's own business. If the result has
 none of the author's primary (non-occasion) categories, the top one is added at confidence 0.5
 with source `author_context` (Swiggy's "5% off all deliveries on Diwali" is food_delivery even
 when the model only says festive_offers).
@@ -52,9 +52,9 @@ class InvalidEnrichment(ValueError):
     """LLM output parsed, but failed semantic validation."""
 
 
-AUTHOR_CONTEXT_INTENTS = frozenset(
-    {Intent.OFFER_DISCOUNT, Intent.PRODUCT_LAUNCH, Intent.ANNOUNCEMENT}
-)
+# Offers and launches are about the author's own business; announcements are not always
+# (an office notice from Jio is not a telecom post).
+AUTHOR_CONTEXT_INTENTS = frozenset({Intent.OFFER_DISCOUNT, Intent.PRODUCT_LAUNCH})
 AUTHOR_CONTEXT_CONFIDENCE = 0.5
 AUTHOR_CONTEXT = "author_context"
 

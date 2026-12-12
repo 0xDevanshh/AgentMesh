@@ -77,6 +77,7 @@ class GroqLLM:
         max_concurrency: int = 4,
         limits: dict[LLMTier, tuple[int, int]] | None = None,  # tier -> (rpm, tpm)
         max_wait_seconds: float = 60.0,
+        estimate_margins: dict[LLMTier, float] | None = None,  # tier -> +fraction
         transport: httpx.BaseTransport | None = None,
         sleep: Any = time.sleep,
         clock: Any = time.monotonic,
@@ -84,6 +85,7 @@ class GroqLLM:
         if not api_key.get_secret_value():
             raise LLMError("GROQ_API_KEY is not set")
         self._models = {LLMTier.FAST: model_fast, LLMTier.QUALITY: model_quality}
+        self._margins = dict(estimate_margins or {})
         self._effort = {LLMTier.FAST: reasoning_effort_fast,
                         LLMTier.QUALITY: reasoning_effort_quality}  # fmt: skip
         self._min_tokens = min_completion_tokens
@@ -143,6 +145,9 @@ class GroqLLM:
         waits = [0.0]
         limiter = self._limiters[request.tier]
         estimate = estimate_tokens(len(request.system) + len(request.user), request.max_tokens)
+        # Groq counts more than our chars/4 estimate on long prompts (reasoning, tokenizer):
+        # a safety margin keeps the bucket from letting a call through that the provider 429s.
+        estimate = int(estimate * (1 + self._margins.get(request.tier, 0.0)))
         try:
             try:
                 waits[0] += limiter.acquire(estimate, self._max_wait)
