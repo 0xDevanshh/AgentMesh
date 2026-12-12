@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -138,6 +139,17 @@ each with:
 Diwali delivery offer"); otherwise an empty string
 
 {UNTRUSTED_NOTE}"""
+
+
+# Bump when the judge's user-prompt layout or inputs change (JUDGE_SYSTEM is hashed anyway):
+# cached per-(post, agent) verdicts (eval/judge_cache.py) are only valid for one version.
+JUDGE_PROMPT_VERSION = "relevance-v1"
+
+
+def judge_prompt_fingerprint() -> str:
+    """Identifies the judge prompt: the manual version plus a hash of the rubric text."""
+    digest = hashlib.sha256(JUDGE_SYSTEM.encode()).hexdigest()[:12]
+    return f"{JUDGE_PROMPT_VERSION}-{digest}"
 
 
 @dataclass(frozen=True)

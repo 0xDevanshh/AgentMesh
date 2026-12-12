@@ -34,14 +34,21 @@ STRATEGIES = [
 ]
 
 
-def _usage(ledger: list[dict[str, Any]], phases: tuple[str, ...], n_posts: int) -> dict[str, float]:
-    rows = [r for r in ledger if r["tag"].split(":", 1)[-1] in phases]
+def _usage(ledger: list[dict[str, Any]], phases: tuple[str, ...], n_posts: int,
+           ids: set[str] | None = None) -> dict[str, float]:  # fmt: skip
+    rows = [r for r in ledger if r["tag"].split(":", 1)[-1] in phases
+            and (ids is None or r["tag"].split(":", 1)[0] in ids)]  # fmt: skip
     tokens = sum(r["prompt_tokens"] + r["completion_tokens"] for r in rows)
     return {
         "calls": len(rows) / n_posts,
         "tokens": tokens / n_posts,
         "cost": sum(r["cost_usd"] for r in rows) / n_posts,
     }
+
+
+def judged(posts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Posts whose strategy-5 judge verdicts exist (a cached-only run marks the rest pending)."""
+    return [p for p in posts if not p.get("pending")]
 
 
 def compute(res: dict[str, Any], key: str = V2) -> dict[str, Any]:
@@ -55,10 +62,15 @@ def compute(res: dict[str, Any], key: str = V2) -> dict[str, Any]:
         if key == "s1":
             t: Tally = tal1
         else:
-            t = tally([(p["labels"], p[key]["notified"]) for p in posts])
-        lat = [p[key]["latency_ms"] for p in posts]
+            rows = judged(posts) if key == "s5" else posts
+            t = tally([(p["labels"], p[key]["notified"]) for p in rows])
+        rows = judged(posts) if key == "s5" else posts
+        lat = [p[key]["latency_ms"] for p in rows]
+        if key == "s5" and len(rows) < n:
+            name = f"{name} — {len(rows)} of {n} posts judged, rest pending"
+        use = _usage(res["ledger"], phases, max(len(rows), 1), {p["id"] for p in rows})
         out["strategies"][key] = {
-            "name": name, **t.as_dict(), **_usage(res["ledger"], phases, n),
+            "name": name, **t.as_dict(), **use,
             "p50_ms": percentile(lat, 50), "p95_ms": percentile(lat, 95),
         }  # fmt: skip
     if all("warm" in p for p in posts):
@@ -72,7 +84,7 @@ def compute(res: dict[str, Any], key: str = V2) -> dict[str, Any]:
 def stage_recall(posts: list[dict[str, Any]], key: str = "s5") -> tuple[list[int], list[str]]:
     counts = [0, 0, 0, 0, 0]  # must pairs, candidate, filters, band, final
     lost: list[str] = []
-    for p in posts:
+    for p in judged(posts):
         for h, lab in p["labels"].items():
             if lab != "must":
                 continue
@@ -100,7 +112,7 @@ _BAND = ("mention", "judge", "judge_cap", "judge_fallback", "exploration")
 
 def failures(posts: list[dict[str, Any]], key: str = "s5") -> tuple[list[str], list[str]]:
     misses, fps = [], []
-    for p in posts:
+    for p in judged(posts):
         got = set(p[key]["notified"])
         for h, lab in sorted(p["labels"].items()):
             o = p[key]["agents"].get(h)
@@ -138,6 +150,21 @@ def render(res: dict[str, Any], m: dict[str, Any], bench: dict[str, Any] | None,
         "`eval/LABELING.md`. Precision counts `must` + `ok`; recall is over `must`; spam rate "
         "is the share of notifications that hit `must_not`.",
         "",
+    ]
+    pending = [p["id"] for p in posts if p.get("pending")]
+    if pending:
+        lines += [
+            f"> **Partial run.** Strategy 5 (the Groq judge) is judged on "
+            f"{len(posts) - len(pending)} of {len(posts)} posts; {len(pending)} are **pending** "
+            f"(posts from {pending[0]} on whose judge band has no cached verdict yet) "
+            "because the Groq free tier's daily token cap was reached; judged posts include "
+            "those with no judge band at all. Strategies 1-4 need no "
+            "judge call and are complete for all posts. Strategy-5 metrics, stage recall, the "
+            "failure analysis and the before/after below cover the judged posts only; the warm "
+            "run is pending. `make eval` resumes from the cache.",
+            "",
+        ]
+    lines += [
         "## Strategies (cold start)",
         "",
     ]
@@ -282,7 +309,7 @@ def _enrichment_lines(posts: list[dict[str, Any]]) -> list[str]:
 
 
 def _bench_lines(bench: dict[str, Any] | None, posts: list[dict[str, Any]]) -> list[str]:
-    judge = [p["s5"]["judge_ms"] for p in posts if p["s5"]["judge_calls"]]
+    judge = [p["s5"]["judge_ms"] for p in judged(posts) if p["s5"]["judge_calls"]]
     out = []
     if bench is None:
         out.append("_Run `make bench` to add the database-backed throughput numbers._")

@@ -36,6 +36,7 @@ from app.routing.judge import Judge
 from app.routing.relations import CategoryGraph
 from app.routing.rules_enricher import EnrichmentInput
 from eval.core import EVAL_NOW, Evaluator, load_dataset, no_judge, notified, outcome_row, timed
+from eval.judge_cache import PairCachedJudge
 from eval.llm_cache import CachingLLM, EvalAbort
 from eval.report import write_report
 from eval.world import World, build_world
@@ -91,7 +92,7 @@ class PlanLLM:
 
     def __init__(self, inner: CachingLLM) -> None:
         self._inner = inner
-        self.needed: list[tuple[str, int]] = []  # (task, estimated tokens)
+        self.needed: list[tuple[str, int]] = []  # (task:phase, estimated tokens)
 
     @property
     def provider(self) -> str:
@@ -104,21 +105,27 @@ class PlanLLM:
         if self._inner.has(request):
             return self._inner.complete(request)
         chars = len(request.system) + len(request.user)
-        self.needed.append((request.task, estimate_tokens(chars, request.max_tokens or 1024)))
+        phase = self._inner.tag.split(":", 1)[-1]
+        est = estimate_tokens(chars, request.max_tokens or 1024)
+        self.needed.append((f"{request.task}:{phase}", est))
         raise LLMError("plan only: not cached")
 
 
-def report_plan(needed: list[tuple[str, int]], ledger: list[Any]) -> None:
-    by_task: dict[str, list[int]] = {}
-    for task, est in needed:
-        by_task.setdefault(task, []).append(est)
-    upper = sum(est for _, est in needed)
-    past = [x for x in ledger if x.task == "judge_relevance" and not x.cached]
-    print(f"\nplan (exact call count, nothing sent): {len(needed)} uncached calls "
-          f"{ {t: len(v) for t, v in by_task.items()} }; upper-bound estimate {upper:,} tokens "
-          "(prompt chars / 4 + max output).")  # fmt: skip
-    if not past:
-        print("      (no measured judge calls in this process to calibrate a typical figure)")
+# Measured on the first full Groq run: actual tokens per judge call averaged 0.78 of the
+# pre-send estimate (prompt chars / 4 + max output), which reserves the whole output budget.
+TYPICAL_OVER_ESTIMATE = 0.78
+
+
+def report_plan(needed: list[tuple[str, int]]) -> None:
+    by_phase: dict[str, list[int]] = {}
+    for key, est in needed:
+        by_phase.setdefault(key, []).append(est)
+    print(f"\nplan (exact call count, nothing sent): {len(needed)} uncached calls")
+    for key, ests in sorted(by_phase.items()):
+        upper = sum(ests)
+        typical = upper * TYPICAL_OVER_ESTIMATE
+        print(f"      {key:<28} {len(ests):>3} calls  ~{typical:>9,.0f} tokens typical, "
+              f"<= {upper:,} upper bound")  # fmt: skip
 
 
 def main() -> None:
@@ -130,6 +137,12 @@ def main() -> None:
         "--plan",
         action="store_true",
         help="dry run: count the uncached LLM calls exactly, send nothing",
+    )
+    ap.add_argument(
+        "--cached-only",
+        action="store_true",
+        help="write results from the cache only (no Groq calls); posts whose judge verdicts "
+        "are not cached yet are marked pending for strategy 5",
     )
     args = ap.parse_args()
     env = Settings()
@@ -145,7 +158,7 @@ def main() -> None:
     })  # fmt: skip
     cache = HERE / ("cache" if not args.mock else ".cache_mock")
     caching = CachingLLM(build_llm(settings), cache)
-    llm: Any = PlanLLM(caching) if args.plan else caching
+    llm: Any = PlanLLM(caching) if args.plan or args.cached_only else caching
     embedder = build_embedder(settings)
     world = build_world(embedder)
     graph = CategoryGraph.load(settings.relations_path)
@@ -153,12 +166,15 @@ def main() -> None:
     ev = Evaluator(world, graph, enricher, embedder, settings.sim_floor, settings.sim_ceil)
     cfg = EngineConfig.from_settings(settings)
     s4 = RoutingEngine(Judge(llm), ColdStartSignals(), no_judge(cfg))
-    s5 = RoutingEngine(Judge(llm), ColdStartSignals(), cfg)
+    judge = PairCachedJudge(
+        llm, cache, plan=args.plan
+    )  # verdicts cached per (prompt, model, post, agent)
+    s5 = RoutingEngine(judge, ColdStartSignals(), cfg)
     warm_path = HERE / "warm_priors.json"
     warm = not args.no_warm and warm_path.exists()
     if warm:
         signals, offsets, edge_mult, note = warm_inputs(warm_path, settings)
-        s5w, world_w = RoutingEngine(Judge(llm), signals, cfg), world.with_offsets(offsets)
+        s5w, world_w = RoutingEngine(judge, signals, cfg), world.with_offsets(offsets)
     posts = load_dataset(HERE / "dataset.jsonl", world.handles)[: args.limit or None]
     v1 = {p.id: dict(p.labels) for p in load_dataset(HERE / "dataset_v1.jsonl", world.handles)}
     plan(ev, enricher, caching, posts, world, settings, warm)
@@ -175,8 +191,11 @@ def main() -> None:
             s3set, ms3 = timed(ev.tag_matches, ctx, True)
             r4 = ev.funnel(s4, ctx, world)
             caching.tag = f"{p.id}:judge"
+            refused = len(llm.needed) if isinstance(llm, PlanLLM) else 0
             r5 = ev.funnel(s5, ctx, world)
             row = record(p, e, ctx, sims, s2set, s3set, r4, r5, (ms1, ms2, ms3))
+            # strategy 5 not judged yet for this post (cached-only run): excluded from s5 metrics
+            row["pending"] = isinstance(llm, PlanLLM) and len(llm.needed) > refused
             row["labels_v1"] = v1[p.id]
             if warm:
                 caching.tag = f"{p.id}:judge_warm"
@@ -198,7 +217,9 @@ def main() -> None:
         sys.exit(2)
     print()
     if args.plan:
-        report_plan(llm.needed, caching.ledger)
+        report_plan(llm.needed)
+        print(f"      judge pairs: {judge.pair_hits} answered from the per-pair cache, "
+              f"{judge.pair_misses} need the judge")  # fmt: skip
         return
     out = {
         "provider": settings.llm_provider,

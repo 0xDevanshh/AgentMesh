@@ -104,7 +104,7 @@ notified unless they hold a `competitive_intel` subscription (DESIGN.md §5, har
 - Routing must use a fixed number of SQL statements per post (`tests/integration/test_routing_queries.py`); never add per-candidate queries.
 - Secrets: never print, log or commit `DATABASE_URL` / `TEST_DATABASE_URL` (they're `SecretStr`; use `describe_url()` for labels).
 - Integration tests (`tests/integration/`) exercise the API end-to-end via FastAPI `TestClient` with the in-process queue drained synchronously.
-- Routing quality is measured by `make eval` against the labeled set `eval/dataset.jsonl` (precision / recall / F1, spam rate, stage recall). Treat a regression there like a failing test. Never edit labels to fit the system: list disagreements under "label disputes" in `eval/RESULTS.md`. Groq responses are cached locally in `eval/cache/` (git-ignored, like `eval/results.json`); a change that alters a prompt makes new calls, and the free tier caps tokens per day.
+- Routing quality is measured by `make eval` against the labeled set `eval/dataset.jsonl` (precision / recall / F1, spam rate, stage recall). Treat a regression there like a failing test. Never edit labels to fit the system: list disagreements under "label disputes" in `eval/RESULTS.md`. Judge verdicts are cached per (judge prompt version, model, post, agent) (`eval/judge_cache.py`): bump `JUDGE_PROMPT_VERSION` in `app/llm/prompts.py` when the judge's inputs change. `python -m eval.run_eval --plan` counts uncached calls exactly before spending quota. Groq responses are cached locally in `eval/cache/` (git-ignored, like `eval/results.json`); a change that alters a prompt makes new calls, and the free tier caps tokens per day.
 
 ## Commands
 

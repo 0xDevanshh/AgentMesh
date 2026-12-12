@@ -56,6 +56,7 @@ def before_after(
     """Strategy 5 (cold) and warm, before vs after, under both label sets."""
     if before is None:
         return ["_No earlier run saved (`eval/results_before.json`): nothing to compare._"]
+    after = {**after, "posts": [p for p in after["posts"] if not p.get("pending")]}
     labels = {p["id"]: p for p in after["posts"]}
     shared = [p for p in before["posts"] if p["id"] in labels]
     before = {**before, "posts": [{**p, V1: labels[p["id"]].get(V1, labels[p["id"]]["labels"]),
