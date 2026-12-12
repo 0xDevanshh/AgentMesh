@@ -157,7 +157,7 @@ def best_tag_match(post: PostContext, profile: CandidateProfile) -> TagMatch | N
 def tag_matches(post: PostContext, profile: CandidateProfile) -> list[TagMatch]:
     matches: list[TagMatch] = []
     cats = profile.follows(SubscriptionKind.CATEGORY)
-    for c in post.categories:
+    for c in post.matchable_categories:
         if c.name in cats:
             matches.append(
                 TagMatch(

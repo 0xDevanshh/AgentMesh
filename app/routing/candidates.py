@@ -69,7 +69,7 @@ def generate_candidates(
 
     # (a) tag index: direct + derived categories, entities named in the post, the author.
     tags = catalog.tag_index
-    for cat in post.categories:
+    for cat in post.matchable_categories:
         for agent_id, weight in tags.lookup(SubscriptionKind.CATEGORY, cat.name).items():
             add(agent_id, CandidateSource.TAG, cat.confidence * weight)
     for name in post.entity_names:

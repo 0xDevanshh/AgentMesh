@@ -17,6 +17,7 @@ class ExpandedCategoryOut(BaseModel):
     via: str | None
     edge_weight: float | None
     explanation: str | None
+    author_owned: bool = False  # the author's own product: derives nothing, not matched
 
 
 class RoutingCandidateOut(BaseModel):

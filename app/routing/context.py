@@ -38,6 +38,11 @@ class PostContext:
     def direct_categories(self) -> tuple[ExpandedCategory, ...]:
         return tuple(c for c in self.categories if not c.derived)
 
+    @property
+    def matchable_categories(self) -> tuple[ExpandedCategory, ...]:
+        """Categories followers can match: all but the author's own product (author_owned)."""
+        return tuple(c for c in self.categories if not c.author_owned)
+
     def to_post_view(self) -> PostView:
         """What hard filters see. Mutes and competitor opt-ins use direct categories only."""
         return PostView(

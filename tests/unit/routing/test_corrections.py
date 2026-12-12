@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from app.config import Settings
 from app.routing.corrections import AUTHOR_OWNED, DOWN_PAYMENT, author_owned_categories, correct
-from app.routing.relations import CategoryGraph
+from app.routing.relations import CategoryGraph, ExpandedCategory
 from app.schemas.post import CategoryScore, LLMEnrichment
 
 GRAPH = CategoryGraph.load(Settings(_env_file=None).relations_path)  # type: ignore[call-arg]
@@ -71,3 +71,44 @@ def test_author_owned_payments_derives_nothing_in_the_graph() -> None:
     assert any(c.derived for c in GRAPH.expand({"ecommerce": 0.9}, "offer_discount"))
     blocked = GRAPH.expand({"ecommerce": 0.9}, "offer_discount", no_expand=frozenset({"ecommerce"}))
     assert [c.name for c in blocked] == ["ecommerce"]
+
+
+def test_p60_payment_apps_do_not_match_amazon_pay() -> None:
+    """Eval p60: Amazon India's "Amazon Pay users get 5% back on Jio prepaid recharges".
+    Payments describes the post, but followers of payments are Amazon Pay's competitors, not
+    partners: no tag match, no tag-index candidacy, and no derived payments path either
+    (a direct category always wins over a derived copy)."""
+    from app.routing.features import tag_matches
+    from tests.unit.routing.routing_fixtures import post, profile, view
+
+    text = "Amazon Pay users get 5% back on Jio prepaid recharges"
+    data, fixes = correct(
+        enrichment(ecommerce=0.9, festive_offers=0.85, payments=0.8), text,
+        ("Amazon India", "amazonindia"),
+    )  # fmt: skip
+    owned = author_owned_categories(f.as_dict() for f in fixes)
+    cats = GRAPH.expand(names(data), "offer_discount", no_expand=owned)
+    ctx = post(author=view("amazonindia", follows=("ecommerce",)), text=text,
+               intent="offer_discount", categories=tuple(cats))  # fmt: skip
+    pay = {c.name: c for c in ctx.categories}["payments"]
+    assert pay.author_owned and not pay.derived
+    assert "payments" not in {c.name for c in ctx.matchable_categories}
+
+    phonepe = profile("phonepe", follows=("payments",))
+    hdfc = profile("hdfcbank", follows=("cards_credit",))
+    assert tag_matches(ctx, phonepe) == []
+    assert [m.value for m in tag_matches(ctx, hdfc)] == ["cards_credit"]  # card partner stays
+
+
+def test_author_owned_category_does_not_make_tag_candidates() -> None:
+    from app.routing.candidates import generate_candidates
+    from tests.unit.routing.routing_fixtures import post
+    from tests.unit.routing.test_candidates import cfg, setup
+
+    catalog, index = setup()  # phonepe follows payments
+    pay = ExpandedCategory("payments", 0.8, author_owned=True)
+    owned = generate_candidates(post(categories=(pay,)), catalog, index, cfg(100))
+    plain = generate_candidates(post(categories=(ExpandedCategory("payments", 0.8),)), catalog,
+                                index, cfg(100))  # fmt: skip
+    assert "id-phonepe" in {c.agent_id for c in plain.candidates}
+    assert "id-phonepe" not in {c.agent_id for c in owned.candidates}

@@ -154,7 +154,7 @@ class Evaluator:
 
     def tag_matches(self, ctx: PostContext, derived: bool) -> set[str]:
         """Strategies 2 / 3: agents following a direct (and optionally derived) category."""
-        cats = {c.name for c in ctx.categories if derived or not c.derived}
+        cats = {c.name for c in ctx.matchable_categories if derived or not c.derived}
         out = set()
         for h in self.world.handles:
             follows = self.world.profile(h).follows(SubscriptionKind.CATEGORY)

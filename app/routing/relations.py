@@ -116,6 +116,9 @@ class ExpandedCategory:
     # relation, confidence). The fields above describe the strongest one (used for scoring);
     # qualification looks at all of them (an occasion path must not hide a partner path).
     paths: tuple[tuple[str, str, float], ...] = ()
+    # The author's own product (app/routing/corrections.py): describes the post, but derives
+    # nothing and is not matched by followers (they are the author's competitors, not partners).
+    author_owned: bool = False
 
     @property
     def vias(self) -> tuple[str, ...]:
@@ -133,6 +136,7 @@ class ExpandedCategory:
             "explanation": self.explanation,
             "configured_weight": self.configured_weight,
             "multiplier": self.multiplier,
+            "author_owned": self.author_owned,
             "paths": [
                 {"via": v, "relation": r, "confidence": round(c, 3)} for v, r, c in self.paths
             ],
@@ -174,7 +178,7 @@ class CategoryGraph:
         derive nothing (the author's own product: app/routing/corrections.py)."""
         mult = multipliers or {}
         out = [
-            ExpandedCategory(name, conf)
+            ExpandedCategory(name, conf, author_owned=name in no_expand)
             for name, conf in sorted(direct.items(), key=lambda kv: -kv[1])
         ]
         derived: dict[str, ExpandedCategory] = {}

@@ -23,7 +23,7 @@ works, but deliberately short of the design (gap stated). **Designed only** = th
 | Routing | Stage 1 enrichment (LLM + rules fallback) | Built | `app/routing/enrichment.py`: fast tier, schema-validated, taxonomy-only, retry once → `rules_fallback`; path recorded on the row; post embedding stored. Zero categories is valid (no retry). Author context: an offer or product launch with none of the author's primary categories gets the top one at 0.5; per-category source (`llm` / `rules` / `author_context`) stored. The mock LLM reuses the rules enricher, so offline quality = rules quality |
 | Routing | Entity disambiguation (name / handle / aliases) | Built | `app/routing/entities.py`: whole-word, longest match; org-suffix guard ("Bajaj Finance" ≠ Bajaj Auto); LLM-supplied agent ids are ignored |
 | Routing | Prompt-injection guard on enrichment | Built | Delimited `<untrusted>` data + system rule + validator (>5 categories ⇒ invalid ⇒ retry/fallback); tested |
-| Routing | Category relationship graph + one-hop expansion | Built (tested) | `data/taxonomy_relations.yaml` (40 edges incl. fuel price → payments / cards_credit), validated at startup (`app/routing/relations.py`); every expansion path kept (strongest scored, any non-occasion path qualifies); `author_owned` categories derive nothing |
+| Routing | Category relationship graph + one-hop expansion | Built (tested) | `data/taxonomy_relations.yaml` (40 edges incl. fuel price → payments / cards_credit), validated at startup (`app/routing/relations.py`); every expansion path kept (strongest scored, any non-occasion path qualifies); `author_owned` categories derive nothing and are not matched by followers |
 | Routing | Enrichment corrections (`down_payment` → lending, `author_owned` payment product) | Built (tested) | `app/routing/corrections.py`, deterministic, after enrichment; recorded in `post_enrichment.corrections` (migration 0009) |
 | Routing | Stage 2 candidates (tag index ∪ ANN ∪ @mentions / entities) | Built | `app/routing/candidates.py`; sources recorded per candidate; cap 500 by weighted pre-score |
 | Routing | Agent catalog cache (profiles, subscriptions, tag index, entity directory) | Simplified | **Per process**, rebuilt from 1 query, 30 s TTL + invalidation on agent changes *in that process*; other processes see changes within 30 s. Production: invalidation via Postgres LISTEN/NOTIFY (direct connection) or Redis pub/sub |
@@ -529,7 +529,10 @@ Input: post body + author profile. Output (`PostEnrichment`, validated Pydantic 
   - `down_payment`: `payments` whose only evidence is "down payment" becomes `lending` (same
     confidence). "₹9,999 down payment and EMI" is financing, not a payment-instrument tie-in.
   - `author_owned`: the author names its own payment product ("Amazon Pay" in an Amazon India
-    post): `payments` is kept, but the graph derives nothing from it.
+    post): `payments` is kept (it describes the post and mutes still apply), but the graph
+    derives nothing from it and **followers of the category don't match it**, neither in the
+    tag index nor in the tags feature: agents following `payments` are Amazon Pay's competitors,
+    not its partners. Card issuers still match through their own categories.
 - `intent`: `offer_discount` | `product_launch` | `partnership_request` | `announcement` |
   `market_update` | `regulatory_update` | `outage_incident` | `hiring`.
 - `entities`: brands/orgs mentioned, normalized to agent handles where they resolve (`"PhonePe UPI" → @phonepe`).
