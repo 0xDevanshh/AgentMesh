@@ -175,6 +175,14 @@ The previous complete run (all five strategies, cold and warm, before these fixe
   cashback". Not tuned here. Worth deciding before the full rerun: one sentence in the rubric
   ("a card issuer can stack card rewards on any merchant offer") would likely fix it, but it is a
   prompt change and invalidates the cached cold verdicts.
+- **Rubric change made after seeing p01 (judge prompt `relevance-v2`).** Because of the p01
+  result above, the rubric's partner rule now says: "A card issuer can stack card rewards
+  (cashback, EMI, reward points) on any merchant offer, and a payment app can stack a payment
+  offer on it." Reason: with the catalog removed, the judge read "stack its own offer" too
+  narrowly and dropped card issuers on a plain merchant discount, the platform's canonical
+  case. This change was informed by a result on this dataset, so the next run's strategy-5
+  numbers are not blind to it. The 13 judged posts above were judged with `relevance-v1`; the
+  new version invalidates their cached verdicts, and the next run re-judges every post.
 - On these 13 posts the two gains and two losses cancel, so the before/after metrics are equal;
   the changed decisions are listed under the table.
 

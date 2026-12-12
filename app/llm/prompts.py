@@ -117,6 +117,8 @@ relevant=true if this post creates a plausible business action for this company,
 it has a matching offer today:
 - partner: stack its own offer on the author's offer (a payment app adding UPI cashback to a \
 merchant's sale, a card issuer adding card rewards),
+  A card issuer can stack card rewards (cashback, EMI, reward points) on any merchant offer, \
+and a payment app can stack a payment offer on it.
 - finance or insure what the post sells (a lender financing a vehicle launch, an insurer \
 covering it),
 - compete on instruments: a payment-instrument move it must answer (a card issuer seeing a UPI \
@@ -143,7 +145,7 @@ Diwali delivery offer"); otherwise an empty string
 
 # Bump when the judge's user-prompt layout or inputs change (JUDGE_SYSTEM is hashed anyway):
 # cached per-(post, agent) verdicts (eval/judge_cache.py) are only valid for one version.
-JUDGE_PROMPT_VERSION = "relevance-v1"
+JUDGE_PROMPT_VERSION = "relevance-v2"
 
 
 def judge_prompt_fingerprint() -> str:

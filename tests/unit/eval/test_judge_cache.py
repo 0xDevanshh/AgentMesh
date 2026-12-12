@@ -54,6 +54,8 @@ def test_a_new_prompt_version_invalidates_the_cache(
 ) -> None:
     llm = MockLLM()
     PairCachedJudge(llm, tmp_path).judge_batch(post(), [PHONEPE])
-    monkeypatch.setattr("app.llm.prompts.JUDGE_PROMPT_VERSION", "relevance-v2")
+    from app.llm import prompts
+
+    monkeypatch.setattr(prompts, "JUDGE_PROMPT_VERSION", prompts.JUDGE_PROMPT_VERSION + "-next")
     PairCachedJudge(llm, tmp_path).judge_batch(post(), [PHONEPE])
     assert judged_handles(llm) == [["phonepe"], ["phonepe"]]
