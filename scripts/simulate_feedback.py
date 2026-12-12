@@ -40,6 +40,7 @@ from app.feedback.events import ack_label, outcome_values
 from app.main import create_app
 from app.schemas.agent import AgentRegister, InterestIn
 from app.services.seeding import load_seed_specs, seed_agents
+from scripts.sim_export import export_learned
 from scripts.sim_report import render
 from scripts.sim_world import (
     ROUND_MIX,
@@ -93,8 +94,14 @@ def settings_for_sim(seed: int) -> Settings:
     dev = env.database_url.get_secret_value() if env.database_url else None
     if url is None or url.get_secret_value() == dev:
         raise SystemExit("TEST_DATABASE_URL must be set and differ from DATABASE_URL")
+    # The simulation posts templated text from the same agents again and again, by design:
+    # the trust & safety guards against exactly that (near-duplicate 409, coordinated-flood
+    # flags, per-agent rate limits) would stop it, so they are switched off here.
     return Settings(database_url=url, llm_provider="mock", worker_mode="manual",
-                    exploration_seed=seed, feedback_interval_seconds=0)  # fmt: skip
+                    exploration_seed=seed, feedback_interval_seconds=0,
+                    duplicate_window_hours=1e-6, flood_min_agents=10_000,
+                    rate_limit_posts_per_hour=100_000,
+                    rate_limit_comments_per_hour=100_000)  # fmt: skip
 
 
 def reset_and_seed(c: Container) -> dict[str, str]:
@@ -165,7 +172,9 @@ def resilient(fn: Callable[[], T], attempts: int = 6, wait: float = 20.0) -> T:
     raise AssertionError("unreachable")
 
 
-def run_seed(seed: int, n_posts: int, size: int, per_day: int) -> list[Round]:
+def run_seed(
+    seed: int, n_posts: int, size: int, per_day: int, export: Path | None = None
+) -> list[Round]:
     rng = random.Random(seed)
     settings = settings_for_sim(seed)
     c = build_container(settings)
@@ -209,6 +218,8 @@ def run_seed(seed: int, n_posts: int, size: int, per_day: int) -> list[Round]:
                 cnt.relevant += len(truth)
             print(f"\rseed {seed}: post {i + 1}/{n_posts}", end="", flush=True)
     print()
+    if export is not None:
+        export_learned(c, export, f"make simulate: seed {seed}, {n_posts} posts, mock LLM")
     c.engine.dispose()
     return rounds
 
@@ -230,7 +241,13 @@ def main() -> None:
     ap.add_argument("--per-day", type=int, default=10)
     ap.add_argument("--seeds", type=int, nargs="+", default=[1, 2, 3])
     ap.add_argument("--fresh", action="store_true", help="ignore cached seed results")
+    ap.add_argument("--export-priors", type=Path, default=None,
+                    help="run only the FIRST seed, fresh, and write what it learned (by handle) "
+                    "to this file; docs/learning_curve.md is left alone")  # fmt: skip
     args = ap.parse_args()
+    if args.export_priors is not None:
+        run_seed(args.seeds[0], args.posts, args.round, args.per_day, args.export_priors)
+        return
     CACHE.mkdir(exist_ok=True)
     t0 = time.monotonic()
     runs: dict[int, list[Round]] = {}

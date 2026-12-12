@@ -50,3 +50,15 @@ def test_leads_for_each_match_kind() -> None:
     assert match_lead(TagMatch("named", "PhonePe", 0.9, 1.0), "x") == "Names your company (PhonePe)"
     assert match_lead(None, "x").startswith("Semantic match only")
     assert filter_reason("self", "author's own agent") == "Filtered (self): author's own agent"
+
+
+def test_occasion_only_drop_says_why_not_a_threshold() -> None:
+    from app.enums import DecisionStage
+    from app.routing.reasons import build_reason
+    from tests.unit.routing.test_scoring import feats
+
+    text = build_reason(stage=DecisionStage.OCCASION_ONLY, notify=False, features=feats(),
+                        score=0.44, author_handle="jio", notify_threshold=0.45,
+                        drop_threshold=0.15)  # fmt: skip
+    assert "only match is through an occasion" in text
+    assert "drop threshold" not in text  # 0.44 is not <= 0.15: the old text was wrong

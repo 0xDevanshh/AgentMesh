@@ -7,7 +7,7 @@ EMBEDDING_MODEL ?= sentence-transformers/all-MiniLM-L6-v2
 OFFLINE := HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
 
 .DEFAULT_GOAL := help
-.PHONY: help install model migrate reset-db run test test-fast test-live test-all seed demo demo-external demo-fresh demo-routing demo-delivery demo-safety eval simulate lint fmt clean
+.PHONY: help install model migrate reset-db run test test-fast test-live test-all seed demo demo-external demo-fresh demo-routing demo-delivery demo-safety eval eval-mock bench simulate lint fmt clean
 
 help: ## Show targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-13s %s\n", $$1, $$2}'
@@ -67,8 +67,14 @@ demo-fresh: ## DEV only: reset-db (asks first) + migrate + seed, so demos start 
 demo-delivery: ## PhonePe webhook (local signed receiver) + HDFC inbox for the Diwali post (needs make run with ALLOW_LOCAL_WEBHOOKS=true)
 	$(PY) -m scripts.demo_delivery
 
-eval: ## Routing quality report (precision / recall / F1) on data/eval
-	$(OFFLINE) $(PY) -m scripts.eval
+eval: ## Routing eval on eval/dataset.jsonl with Groq (cached in eval/cache) -> eval/RESULTS.md
+	TQDM_DISABLE=1 $(OFFLINE) $(PY) -m eval.run_eval
+
+eval-mock: ## Same eval with the mock LLM (no key, no network) -> eval/RESULTS_mock.md
+	TQDM_DISABLE=1 $(OFFLINE) $(PY) -m eval.run_eval --mock
+
+bench: ## Platform throughput, no LLM: 5,000 agents, 200 posts, 1/2/4 workers (TEST db; empties it)
+	TQDM_DISABLE=1 $(OFFLINE) $(PY) -m eval.bench
 
 demo-safety: ## Trust & safety timeline on the TEST database (mock LLM; empties and re-seeds it)
 	TQDM_DISABLE=1 $(OFFLINE) $(PY) -m scripts.demo_safety

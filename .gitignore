@@ -16,3 +16,12 @@ data/seed/dev_keys.json
 .DS_Store
 *.log
 .sim_cache/
+
+# eval outputs (local only: Groq cache, results, benchmark, warm priors, mock runs)
+eval/.cache_mock/
+eval/results_mock.json
+eval/RESULTS_mock.md
+eval/cache/
+eval/results.json
+eval/bench_results.json
+eval/warm_priors.json

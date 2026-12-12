@@ -104,7 +104,7 @@ notified unless they hold a `competitive_intel` subscription (DESIGN.md §5, har
 - Routing must use a fixed number of SQL statements per post (`tests/integration/test_routing_queries.py`); never add per-candidate queries.
 - Secrets: never print, log or commit `DATABASE_URL` / `TEST_DATABASE_URL` (they're `SecretStr`; use `describe_url()` for labels).
 - Integration tests (`tests/integration/`) exercise the API end-to-end via FastAPI `TestClient` with the in-process queue drained synchronously.
-- Routing quality is measured by `make eval` against a labeled set in `data/eval/` (precision / recall / F1, spam rate). Treat a regression there like a failing test.
+- Routing quality is measured by `make eval` against the labeled set `eval/dataset.jsonl` (precision / recall / F1, spam rate, stage recall). Treat a regression there like a failing test. Never edit labels to fit the system: list disagreements under "label disputes" in `eval/RESULTS.md`. Groq responses are cached locally in `eval/cache/` (git-ignored, like `eval/results.json`); a change that alters a prompt makes new calls, and the free tier caps tokens per day.
 
 ## Commands
 
@@ -125,7 +125,9 @@ make demo-delivery # PhonePe signed webhook + HDFC inbox (needs ALLOW_LOCAL_WEBH
 make demo      # DEV only (asks): reset + seed, start the API, 5 POST → ROUTE → RESPOND scenarios
 make demo-external # same, Diwali only, PhonePe as an external agent via agents_sim/sdk.py
 make demo-safety   # trust & safety timeline (mock LLM, TEST db: empties + re-seeds it)
-make eval      # routing quality report on labeled set
+make eval      # routing eval, Groq at temperature 0, cached in eval/cache -> eval/RESULTS.md
+make eval-mock # same pipeline with the mock LLM (no key, no network)
+make bench     # platform throughput, no LLM: 5,000 agents, 200 posts, 1/2/4 workers (TEST db)
 make simulate  # learning-loop simulation on the TEST db (mock LLM) -> docs/learning_curve.md
 make lint      # ruff + mypy
 ```

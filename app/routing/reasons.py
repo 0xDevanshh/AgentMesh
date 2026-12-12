@@ -71,6 +71,11 @@ def build_reason(
             f"Dropped: author reputation below 40: judge skipped (score {score:.2f} < notify "
             f"threshold {notify_threshold:.2f}). {lead}.{tail}"
         )
+    elif stage is DecisionStage.OCCASION_ONLY:
+        text = (
+            f"Dropped: the only match is through an occasion (score {score:.2f}); a shared "
+            f"season alone doesn't qualify a candidate. {lead}.{tail}"
+        )
     elif stage is DecisionStage.POST_CAP:
         text = f"Dropped: per-post cap of {max_per_post} notifications reached. {lead}.{tail}"
     elif stage is DecisionStage.JUDGE and verdict is not None:

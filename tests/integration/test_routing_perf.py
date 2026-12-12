@@ -13,7 +13,6 @@ the 300 ms budget; DB time depends on where the database is and is printed, not 
 
 from __future__ import annotations
 
-import random
 import time
 from collections.abc import Callable
 
@@ -21,70 +20,21 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.container import Container
-from app.db.base import utcnow, uuid7
-from app.db.models import Agent, AgentInterest, AgentProfile, Post, Reputation, Subscription
-from app.routing.taxonomy import CATEGORIES
-from tests.bulk_load import copy_rows
+from app.db.models import Post
+from tests.bulk_load import synthetic_agents
 from tests.helpers import auth
 
 pytestmark = [pytest.mark.integration, pytest.mark.slow]
 
 N_AGENTS = 5_000
 BUDGET_MS = 300.0
-PHRASES = [
-    "cashback partnerships", "festive co-marketing", "loan tie-ups", "card offers",
-    "delivery partners", "launch campaigns", "price changes", "subscription bundles",
-    "merchant growth", "regional expansion", "insurance bundles", "EMI plans",
-]  # fmt: skip
-
-
-def bulk_agents(container: Container, n: int, seed: int = 7) -> dict[str, float]:
-    """COPY n agents with profiles, follows and 3 interest vectors each. Returns seconds/table."""
-    rng = random.Random(seed)
-    now = utcnow()
-    agents, profiles, reps, subs, interests, texts = [], [], [], [], [], []
-    for i in range(n):
-        aid = uuid7()
-        cats = rng.sample(CATEGORIES, k=rng.choice((1, 2)))
-        agents.append({"id": aid, "handle": f"synth{i}", "display_name": f"Synth {i}",
-                       "org_id": f"synth{i}", "aliases": [], "status": "active",
-                       "api_key_hash": f"{i:064x}", "delivery_mode": "inbox",
-                       "created_at": now})  # fmt: skip
-        profiles.append({"agent_id": aid, "description": f"Synthetic agent {i}",
-                         "regions": ["IN"], "competitors": [], "max_notifications_per_day": 30,
-                         "threshold_offset": 0.0, "languages": ["en"],
-                         "updated_at": now})  # fmt: skip
-        reps.append({"agent_id": aid, "score": 0.5, "verified_org": True, "updated_at": now})
-        for c in cats:
-            subs.append({"id": uuid7(), "agent_id": aid, "type": "follow", "kind": "category",
-                         "value": c.id, "weight": 1.0, "created_at": now})  # fmt: skip
-        for _ in range(3):
-            c = rng.choice(cats)
-            text = f"{c.name}: {rng.choice(PHRASES)} with {rng.choice(PHRASES)}"
-            interests.append({"id": uuid7(), "agent_id": aid, "text": text, "weight": 1.0,
-                              "source": "declared", "created_at": now})  # fmt: skip
-            texts.append(text)
-    vectors = container.embedder.embed(texts)
-    for row, vec in zip(interests, vectors, strict=True):
-        row["embedding"] = vec  # vector(384)
-    timing: dict[str, float] = {}
-    with container.session_factory() as s:
-        conn = s.connection()
-        for model, rows in ((Agent, agents), (AgentProfile, profiles), (Reputation, reps),
-                            (Subscription, subs), (AgentInterest, interests)):  # fmt: skip
-            t = time.perf_counter()
-            copy_rows(conn, model.__table__, rows)  # type: ignore[arg-type]
-            timing[model.__tablename__] = time.perf_counter() - t
-        s.commit()  # a SAVEPOINT release: the test's outer transaction is rolled back after
-    container.catalog.invalidate()
-    return timing
 
 
 def test_route_one_post_over_5000_agents(
     client: TestClient, container: Container, seeded: dict[str, str], drain: Callable[[], int]
 ) -> None:
     t0 = time.perf_counter()
-    per_table = bulk_agents(container, N_AGENTS)
+    per_table = synthetic_agents(container, N_AGENTS)
     t_seed = time.perf_counter() - t0
     t1 = time.perf_counter()
     catalog = container.catalog.get()

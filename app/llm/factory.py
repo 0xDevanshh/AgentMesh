@@ -28,6 +28,7 @@ def build_llm(settings: Settings) -> LLMClient:
                 LLMTier.QUALITY: (settings.groq_price_quality_in, settings.groq_price_quality_out),
             },
             timeout_seconds=settings.llm_timeout_seconds,
+            temperature=settings.llm_temperature,
             max_retries=settings.llm_max_retries,
             max_concurrency=settings.llm_max_concurrency,
             limits={

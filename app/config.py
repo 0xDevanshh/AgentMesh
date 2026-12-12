@@ -52,6 +52,7 @@ class Settings(BaseSettings):
     groq_price_quality_in: float = 0.33
     groq_price_quality_out: float = 0.71
     llm_timeout_seconds: float = Field(default=20.0, gt=0)
+    llm_temperature: float | None = Field(default=None, ge=0, le=2)  # None: provider default
     llm_max_retries: int = Field(default=2, ge=0)  # 429 / 5xx, honoring Retry-After
     llm_max_concurrency: int = Field(default=4, ge=1)  # in-flight calls per process
     # Client-side rate limits per model (Groq free tier: ~30 requests/min, ~8K tokens/min). Calls

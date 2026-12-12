@@ -78,6 +78,7 @@ class GroqLLM:
         limits: dict[LLMTier, tuple[int, int]] | None = None,  # tier -> (rpm, tpm)
         max_wait_seconds: float = 60.0,
         estimate_margins: dict[LLMTier, float] | None = None,  # tier -> +fraction
+        temperature: float | None = None,  # None: the provider default (the eval sends 0)
         transport: httpx.BaseTransport | None = None,
         sleep: Any = time.sleep,
         clock: Any = time.monotonic,
@@ -89,6 +90,7 @@ class GroqLLM:
         self._effort = {LLMTier.FAST: reasoning_effort_fast,
                         LLMTier.QUALITY: reasoning_effort_quality}  # fmt: skip
         self._min_tokens = min_completion_tokens
+        self._temperature = temperature
         self._prices = prices or {}
         self._max_retries = max_retries
         self._slots = threading.BoundedSemaphore(max_concurrency)
@@ -136,6 +138,8 @@ class GroqLLM:
         }
         if self._effort[request.tier]:
             body["reasoning_effort"] = self._effort[request.tier]
+        if self._temperature is not None:
+            body["temperature"] = self._temperature
         return body
 
     def complete(self, request: LLMRequest[T]) -> T:

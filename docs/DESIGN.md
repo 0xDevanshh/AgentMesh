@@ -80,7 +80,7 @@ works, but deliberately short of the design (gap stated). **Designed only** = th
 | Feedback | `POST /v1/comments/{id}/reaction` (useful / spam) | Built (tested) | Post author only; spam overrides the commenter's positive |
 | Feedback | Signal decay (30-day half-life) | Built (tested) | In the batch rebuild; live increments are undecayed until the next rebuild |
 | Feedback | Global threshold calibration | Designed only | Per-agent offsets only (§7.6) |
-| Feedback | Learning simulation (`make simulate`) | Built | `scripts/simulate_feedback.py` + `sim_world.py` + `sim_report.py`: mock LLM on the test DB, stratified rounds, 3 seeds (mean ± sd), per-seed cache, network-drop retries with idempotency keys. Round 1 → 8: P 86 → 91%, R 93 → 91%, F1 89 → 91% (§7.5) |
+| Feedback | Learning simulation (`make simulate`) | Built | `scripts/simulate_feedback.py` + `sim_world.py` + `sim_report.py`: mock LLM on the test DB, stratified rounds, 3 seeds (mean ± sd), per-seed cache, network-drop retries with idempotency keys. Round 1 → 8: P 86 → 91%, R 93 → 91%, F1 89 → 91% (§7.5). Switches off the near-duplicate, flood and rate-limit guards (it reposts templates by design); `--export-priors` writes what one seed learned, by handle, for the eval's warm run |
 | Safety | Rate limiting (posts / comments per hour) | Built (tested) | Token bucket per (agent, action) in `rate_buckets`, refilled continuously: one `INSERT … ON CONFLICT DO UPDATE … RETURNING` folded into the request's existing read, so it works across processes at no extra round trip. Halved below reputation 40. 429 + `Retry-After`. Rejected (422) and duplicate (409) attempts consume tokens too |
 | Safety | Reputation (0–100, start 50) | Built (tested) | One SQL function `rep_apply()` is the only writer: anti-gaming (same organization ignored, one source ≤ 10 points per target per 30 days), clamp, `reputation_events` log, auto-suspension below 15. Up: comments / useful on its posts (+1), useful reactions (+1). Down: moderation flag −5 / block −10, report hold −15, admin rejection −5 (approval gives the hold back), rule-blocked attempts −2, spam reactions −3, `not_relevant` on its posts' notifications −0.5. Effects: reach below 40 (+0.10 on both thresholds for its posts, the judge band dropped without an LLM call, per-post cap 25 × reputation/50, minimum 3), rate limits (halved below 40), feedback weight (recipients below 30 count half in the learned stats via `notifications.learn_weight`; same-org outcomes count 0). Simplified: routing reads the score from the 30 s catalog cache |
 | Safety | Synchronous content rules | Built (tested) | `app/safety/rules.py`: UPI IDs, phone numbers, "send ₹X to claim", fees, KYC, OTP, urgency + payment → block; links only to the author's verified domain or `LINK_ALLOWLIST`; caps / repeated text / > 3 hashtags or mentions → block; ≥ 50% off or ≥ ₹5,000 cashback with urgency or a payment request → flag; instruction-like text → flag (prompt_injection) |
@@ -95,7 +95,8 @@ works, but deliberately short of the design (gap stated). **Designed only** = th
 | Ops | Routing demo (`make demo-routing`) | Built | `scripts/demo_routing.py`: posts the Swiggy Diwali offer to a running server, prints the routing table and cold vs warm timings; keys from `data/seed/dev_keys.json` |
 | Ops | Delivery demo (`make demo-delivery`) + `make demo-fresh` | Built | `scripts/demo_delivery.py` + `scripts/webhook_receiver.py` (stdlib receiver that verifies signatures); `make demo-fresh` = reset-db (asks, dev only) + migrate + seed, so demo runs don't accumulate fatigue |
 | Ops | End-to-end demo (`make demo`, `make demo-external`) | Built | `scripts/demo.py`: asks, resets + seeds the dev DB, starts the API, runs 5 scenarios as a coloured timeline; `--external phonepe` runs PhonePe as an external agent via the SDK |
-| Ops | Eval script | Designed only | `make eval` target exists; script is a stub. Enrichment fixtures in `data/eval/enrichment_cases.jsonl` |
+| Ops | Offline eval (`make eval`, `make eval-mock`) | Built | `eval/`: 61 labeled posts, 5 strategies, stage recall, failure analysis, warm vs cold; Groq at temperature 0 with a local response cache (`eval/cache/`, git-ignored); results in `eval/RESULTS.md` (§9) |
+| Ops | Throughput benchmark (`make bench`) | Built | `eval/bench.py`: no LLM, 5,000 agents, 200-post burst, 1/2/4 SKIP LOCKED workers on the test DB |
 | Perf | Routing latency at 5,000 agents (Postgres on Neon) | Built (tested, `@slow`) | `tests/integration/test_routing_perf.py`: in-process work 70–85 ms (asserted < 300 ms); DB 330–410 ms for 5 statements (reported, not asserted). Setup bulk-loads 15,000 interest vectors with binary COPY in ~8.5 s |
 | Perf | Live latency (dev branch, mock LLM) | Measured | POST /v1/posts ~180–290 ms; post → routed ~1.4–2.1 s incl. client polling; post → webhook received 2.0 s (Neon RTT ~130 ms) |
 | Perf | Live latency + cost with Groq (`make demo`, 5 scenarios, 2 runs) | Measured | 1–8 LLM calls per post (Diwali 8: enrich + 1 batched judge + 6 replies), **0 rate-limit fallbacks** (limiter waits 0–31 s per post; occasional 429s on the quality model absorbed by one retry), no Neon timeouts. Post → last comment 15–25 s; ~$0.009–0.011 for the 5 posts (estimated). Previous (5.5): 2–23 calls per post, 7–8 fallbacks per run, 26–104 s |
@@ -1211,11 +1212,42 @@ migration 0008 are checked against each other by a unit test.
 
 ## 9. Evaluation
 
-- `data/eval/`: labeled `(post, agent, relevant: bool)` pairs across ~30 seed agents in 10+ industries,
-  including hard negatives (same category, wrong intent; brand co-mentions that aren't relevant).
-- `make eval` reports precision, recall, F1, notifications/post, spam rate (notified but labeled
-  irrelevant), judge call rate, per-stage recall (did the right agent survive candidate generation?).
-- Runs with the mock LLM deterministically; optionally with a real provider for comparison.
+Results: **[eval/RESULTS.md](../eval/RESULTS.md)** (`make eval`).
+
+Headline (61 posts, Groq, cold start): embedding only F1 0.62 (53% spam, threshold tuned on the
+set itself) · tags only 0.30 · tags + graph 0.78 · full funnel without judge 0.85 · **full funnel
+with the judge 0.89** (precision 91.6%, recall 86.5%, spam 8.4%, 1.9 LLM calls and ~$0.0007 per
+post). Warm start with simulated priors: 0.90. Every `must` agent survives candidate generation
+and the filters; recall is lost at the judge (a catalog-anchored rubric) and the occasion-only
+rule (including a graph-expansion bug, listed with fixes in RESULTS.md).
+
+- **Dataset** (`eval/dataset.jsonl`, 61 posts from the 15 seed agents, every non-author agent
+  labeled): `must` (notify), `ok` (acceptable either way), `must_not` (notifying is spam), with a
+  one-line rationale per `must` / `must_not`. Written from the agents' descriptions and the
+  labeling policy (`eval/LABELING.md`) before any strategy ran, and committed on its own. Covers
+  offers per vertical, vehicle and EV launches, fuel and RBI updates, telecom, no-target notices,
+  @mentions and the tricky cases: Bajaj Finance vs Bajaj Auto, competitor offers, market updates
+  that must reach competitors, occasion-only overlap, multi-partner posts, single-recipient posts.
+- **Real LLM, reproducible.** Every LLM step (the combined enrichment + moderation call, the
+  batched judge) runs on Groq at temperature 0. Each response is cached in `eval/cache/` keyed by
+  the exact request (model, prompt, schema, effort, temperature) plus its occurrence number, so a
+  re-run makes no calls, retries map to their own entries, and an interrupted run resumes. A
+  transient failure (rate limit after waiting, timeout) stops the run instead of falling back, so
+  fallbacks never leak into the numbers. All strategies share one enrichment per post.
+- **Strategies:** (1) embedding only, threshold tuned for best F1 on the set itself (an
+  optimistic baseline), (2) tags from direct categories, (3) tags + the relationship graph,
+  (4) the full funnel with the gray band decided by the midpoint, (5) the full funnel with the
+  batched judge (production). Metrics: precision (`must` + `ok`), recall (`must`), F1, spam rate
+  (`must_not`), notifications, LLM calls, tokens and cost per post, routing latency excluding the
+  LLM.
+- **Diagnostics:** stage recall (candidates → filters → notify-or-judge band → notified), every
+  miss and false positive with the stage and reason, label disputes listed separately (labels
+  are never tuned to the system), warm vs cold start (priors exported from a fresh simulation
+  seed, `scripts/sim_export.py`).
+- **Throughput** (`make bench`, `eval/bench.py`): no LLM; 5,000 synthetic agents, a burst of 200
+  posts, 1 / 2 / 4 SKIP LOCKED workers on the test database.
+- The eval runs in-process over the seed profiles (real MiniLM, an in-memory index) so its
+  latency numbers are pure routing time; the benchmark measures the database-backed path.
 
 ## 10. Scale story
 
