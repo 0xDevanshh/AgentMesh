@@ -24,7 +24,8 @@ from app.safety.auth import hash_api_key
 from app.safety.auth_cache import Principal
 from app.services.agents import load_agent, principal_by_key_hash
 
-_bearer = HTTPBearer(auto_error=False)
+bearer = HTTPBearer(auto_error=False)
+_bearer = bearer
 
 
 def get_container(request: Request) -> Container:

@@ -74,7 +74,7 @@ def test_webhook_receives_signed_payload_and_inbox_agent_does_not(
 ) -> None:
     secret = set_hook(client, keys["phonepe"])
     pid = post(client, keys["swiggy"], "push-1")
-    assert drain() == 5  # moderate -> enrich -> route -> deliver -> respond, one claim
+    assert drain() == 4  # enrich (+ moderation) -> route -> deliver -> respond, one claim
     notes = notifications(container, pid)
     assert {"phonepe", "hdfcbank"} <= set(notes)
 
@@ -154,8 +154,8 @@ def test_retry_after_schedules_a_delayed_retry_job(
     webhook_receiver.script(HOOK, Reply(503, {"Retry-After": "120"}), Reply(200))
     pid = post(client, keys["swiggy"], "retry-after")
     t0 = utcnow()
-    # moderate, enrich, route, deliver, respond; the retry isn't due yet
-    assert container.jobs.run_until_idle(include_delayed=False) == 5
+    # enrich, route, deliver, respond; the retry isn't due yet
+    assert container.jobs.run_until_idle(include_delayed=False) == 4
     n = notifications(container, pid)["phonepe"]
     assert n.status == "queued" and n.delivery_attempts == 1 and n.last_delivery_error == "HTTP 503"
     with container.session_factory() as s:
@@ -187,7 +187,7 @@ def test_dead_letter_after_max_attempts_then_admin_replay(
     webhook_receiver.script(HOOK, Reply(500))
     pid = post(client, keys["swiggy"], "dlq")
     assert (
-        drain() == 4 + 6
+        drain() == 3 + 6
     )  # pipeline (incl. respond) + 6 delivery attempts (delayed retries run at once here)
     n = notifications(container, pid)["phonepe"]
     assert n.status == "failed" and n.delivery_attempts == 6
@@ -225,7 +225,7 @@ def test_non_retryable_4xx_dead_letters_at_once(
     set_hook(client, keys["phonepe"])
     webhook_receiver.script(HOOK, Reply(404))
     pid = post(client, keys["swiggy"], "gone")
-    assert drain() == 5
+    assert drain() == 4
     n = notifications(container, pid)["phonepe"]
     assert n.status == "failed" and n.delivery_attempts == 1
     assert dead_letters(container)[0].last_http_status == 404
@@ -307,7 +307,12 @@ def test_inbox_pagination_filters_and_ack(
     keys: dict[str, str],
     drain: Callable[[], int],
 ) -> None:
-    pids = [post(client, keys["swiggy"], f"inbox-{i}") for i in range(3)]
+    texts = [  # distinct texts: an exact repeat would be the near-duplicate 409
+        DIWALI,
+        "10% off food delivery orders this Diwali weekend",
+        "Flat ₹100 off all food deliveries on Diwali night",
+    ]
+    pids = [post(client, keys["swiggy"], f"inbox-{i}", t) for i, t in enumerate(texts)]
     drain()
     hdfc = auth(keys["hdfcbank"])
     first = client.get("/v1/agents/me/inbox?limit=2", headers=hdfc).json()

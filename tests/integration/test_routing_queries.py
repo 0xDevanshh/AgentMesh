@@ -90,12 +90,13 @@ def route_and_count(
 ) -> dict[str, int]:
     resp = client.post(
         "/v1/posts",
-        json={"text": "5% off all deliveries on Diwali", "type": "offer"},
+        # A distinct suffix per run: the same text twice would be the near-duplicate 409.
+        json={"text": f"5% off all deliveries on Diwali ({tag})", "type": "offer"},
         headers={**auth(key), "Idempotency-Key": tag},
     )
     with track_queries(conn) as chain:
-        # moderate -> enrich -> route -> deliver -> respond_hosted, chained after one claim
-        assert drain() == 5
+        # enrich (+ moderation) -> route -> deliver -> respond_hosted, chained after one claim
+        assert drain() == 4
     with container.session_factory() as s:
         post = s.get(Post, resp.json()["post_id"])
         assert post is not None and post.routing_status == "routed"
@@ -126,15 +127,16 @@ def test_routing_query_count_is_independent_of_candidates(
     assert large["queries"] == small["queries"], (small, large)
     # load (+ pgvector settings), ANN, exact scores, fatigue, combined write
     assert large["queries"] <= 5
-    # The whole chain on the test connection: claim 1 + moderate 1 + enrich 2 + route 5 +
-    # deliver 2 + respond 2 = 13, plus route's two transactions (SAVEPOINT/RELEASE twice here,
+    # The whole chain on the test connection: claim 1 + enrich 2 (moderation is part of the
+    # same LLM call and the same write) + route 5 + deliver 2 + respond 2 = 12, plus route's
+    # two transactions (SAVEPOINT/RELEASE twice here,
     # BEGIN/COMMIT twice in production: the read transaction ends before the judge's LLM call,
     # the combined write gets its own) and the final empty claim that ends the drain. (No
     # webhooks or hosted agents here: deliver and respond each read, find nothing, and complete.)
     assert large["chain_statements"] == small["chain_statements"] == CHAIN, (small, large)
 
 
-CHAIN = 18  # statements for the whole chain when deliver / respond have nothing to do
+CHAIN = 17  # statements for the whole chain when deliver / respond have nothing to do
 
 
 def test_delivery_job_round_trips_with_six_webhook_recipients(

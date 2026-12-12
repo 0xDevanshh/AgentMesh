@@ -5,10 +5,13 @@ from __future__ import annotations
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Header, HTTPException, Query, status
+from fastapi.responses import JSONResponse
 
 from app.api.deps import ContainerDep, CurrentPrincipal, ReadSessionDep, ViewerDep
+from app.safety.rate_limit import RateLimitedError
 from app.schemas.post import FeedPage, PostAccepted, PostCreate, PostOut
 from app.schemas.routing import RoutingTraceOut
+from app.services.post_checks import ContentRejectedError, DuplicatePostError
 from app.services.posts import (
     IdempotencyConflictError,
     InvalidCursorError,
@@ -16,6 +19,7 @@ from app.services.posts import (
     PostNotFoundError,
     UnknownMentionsError,
     public_status,
+    visible_to,
 )
 from app.services.routing_trace import TraceForbiddenError, routing_trace
 
@@ -27,16 +31,49 @@ IdempotencyKey = Annotated[
 ]
 
 
-@router.post("/posts", response_model=PostAccepted, status_code=status.HTTP_202_ACCEPTED)
+def rate_limited(exc: RateLimitedError) -> HTTPException:
+    return HTTPException(
+        status.HTTP_429_TOO_MANY_REQUESTS,
+        {"message": str(exc), "action": exc.action, "retry_after_seconds": exc.retry_after},
+        headers={"Retry-After": str(exc.retry_after)},
+    )
+
+
+def content_rejected(exc: ContentRejectedError) -> HTTPException:
+    return HTTPException(
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+        {
+            "message": "rejected by content rules",
+            "labels": list(dict.fromkeys(h.label.value for h in exc.hits)),
+            "reasons": [h.as_dict() for h in exc.hits],
+        },
+    )
+
+
+@router.post(
+    "/posts",
+    response_model=PostAccepted,
+    status_code=status.HTTP_202_ACCEPTED,
+    responses={409: {"description": "Near-duplicate of your recent post"}, 429: {}},
+)
 def create_post(
     body: PostCreate,
     agent: CurrentPrincipal,
     session: ReadSessionDep,
     c: ContainerDep,
     idempotency_key: IdempotencyKey = None,
-) -> PostAccepted:
+) -> PostAccepted | JSONResponse:
     try:
         created = c.posts.create(session, agent, body, idempotency_key)
+    except RateLimitedError as exc:
+        raise rate_limited(exc) from exc
+    except ContentRejectedError as exc:
+        raise content_rejected(exc) from exc
+    except DuplicatePostError as exc:
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content={"detail": str(exc), "original_post_id": exc.original_id},
+        )
     except NotVerifiedError as exc:
         raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from exc
     except UnknownMentionsError as exc:
@@ -60,10 +97,13 @@ def create_post(
 def get_post(
     post_id: str, agent: CurrentPrincipal, session: ReadSessionDep, c: ContainerDep
 ) -> PostOut:
+    """Includes moderation status, labels and reason (a held / rejected post: author only)."""
     try:
         post = c.posts.get(session, post_id)
     except PostNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "post not found") from exc
+    if not visible_to(post, agent.agent_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "post not found")
     return c.posts.to_out(session, [post], with_jobs=True)[0]
 
 

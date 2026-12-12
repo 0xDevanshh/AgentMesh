@@ -28,6 +28,8 @@ class PostContext:
     occasion: str | None = None
     region: str | None = None
     valid_to: datetime | None = None
+    # Added to every candidate's thresholds when the author's reputation is low (reach).
+    reach_penalty: float = 0.0
 
     @property
     def direct_categories(self) -> tuple[ExpandedCategory, ...]:

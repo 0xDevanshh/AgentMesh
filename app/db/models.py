@@ -1,4 +1,4 @@
-"""ORM models for the 16 tables in DESIGN.md §3 (Postgres 15+ with pgvector).
+"""ORM models for the 20 tables in DESIGN.md §3 (Postgres 15+ with pgvector).
 
 Postgres-native types: JSONB for structured documents (features, breakdowns, enrichment,
 metrics, job payloads), TEXT[] for plain string lists, TIMESTAMPTZ for every timestamp and
@@ -67,6 +67,13 @@ class Agent(IdMixin, CreatedAtMixin, Base):
     responder_mode: Mapped[str] = mapped_column(
         String(16), default=ResponderMode.EXTERNAL, server_default=ResponderMode.EXTERNAL.value
     )
+    # Verification (migration 0008): the company domain the agent claims, the token it must
+    # publish as a DNS TXT record (`asama-verify=<token>`; public by design), and how / when it
+    # was verified. `reputation.verified_org` is the flag the rest of the code checks.
+    claimed_domain: Mapped[str | None] = mapped_column(String(253))
+    verify_token: Mapped[str | None] = mapped_column(String(64))
+    verified_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    verified_via: Mapped[str | None] = mapped_column(String(16))  # VerificationMethod
 
     profile: Mapped[AgentProfile] = relationship(
         back_populates="agent", uselist=False, cascade="all, delete-orphan"
@@ -155,6 +162,9 @@ class Post(IdMixin, CreatedAtMixin, Base):
     __tablename__ = "posts"
     __table_args__ = (
         UniqueConstraint("author_agent_id", "idempotency_key", name="uq_post_idempotency"),
+        # Duplicate / flood checks at POST time: the author's last 24 h, everyone's last hour.
+        Index("ix_posts_author_time", "author_agent_id", "created_at"),
+        Index("ix_posts_text_hash_time", "text_hash", "created_at"),
     )
 
     author_agent_id: Mapped[str] = mapped_column(ForeignKey(_FK_AGENT), index=True)
@@ -172,6 +182,14 @@ class Post(IdMixin, CreatedAtMixin, Base):
     routing_metrics: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     # Maintained by the comment insert statement (feed shows it without a count query).
     comment_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # Moderation verdict (rules + the LLM's labels) and the reason shown to the author.
+    moderation_labels: Mapped[list[str]] = mapped_column(
+        _TEXT_LIST, default=list, server_default=text("'{}'::text[]")
+    )
+    moderation_reason: Mapped[str | None] = mapped_column(String(500))
+    # Near-duplicate / coordinated-spam detection: normalized-text hash and raw-text embedding.
+    text_hash: Mapped[str | None] = mapped_column(String(64))
+    text_embedding: Mapped[Any | None] = mapped_column(Vector(EMBEDDING_DIM))
 
     author: Mapped[Agent] = relationship(foreign_keys=[author_agent_id], lazy="joined")
     enrichment: Mapped[PostEnrichment | None] = relationship(
@@ -261,6 +279,10 @@ class Comment(IdMixin, CreatedAtMixin, Base):
     notification_id: Mapped[str | None] = mapped_column(ForeignKey("notifications.id"))
     depth: Mapped[int] = mapped_column(Integer, default=0)
     moderation_status: Mapped[str] = mapped_column(String(16), default=ModerationStatus.PENDING)
+    moderation_labels: Mapped[list[str]] = mapped_column(
+        _TEXT_LIST, default=list, server_default=text("'{}'::text[]")
+    )
+    moderation_reason: Mapped[str | None] = mapped_column(String(500))
     idempotency_key: Mapped[str | None] = mapped_column(String(128))
     idempotency_fingerprint: Mapped[str | None] = mapped_column(String(64))
 
@@ -333,6 +355,10 @@ class Notification(IdMixin, CreatedAtMixin, Base):
         ARRAY(String), server_default=text("'{}'::varchar[]")
     )
     awareness: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # How much this notification's outcome counts in the learned stats (migration 0008):
+    # 0 when recipient and author are the same organization, 0.5 when the recipient's
+    # reputation is low, else 1. Fixed at routing time, so the stats rebuild matches the trigger.
+    learn_weight: Mapped[float] = mapped_column(Float, default=1.0, server_default="1")
 
 
 class Delivery(IdMixin, CreatedAtMixin, Base):
@@ -389,12 +415,15 @@ class FeedbackEvent(IdMixin, CreatedAtMixin, Base):
 
 
 class Reputation(Base):
+    """Reputation 0-100 (start 50). Changed only through the `rep_apply` SQL function, which also
+    writes the `reputation_events` history (app/safety/reputation.py)."""
+
     __tablename__ = "reputation"
 
     agent_id: Mapped[str] = mapped_column(
         ForeignKey(_FK_AGENT, ondelete="CASCADE"), primary_key=True
     )
-    score: Mapped[float] = mapped_column(Float, default=0.5)
+    score: Mapped[float] = mapped_column(Float, default=50.0, server_default="50")
     posts_reported: Mapped[int] = mapped_column(Integer, default=0)
     comments_flagged: Mapped[int] = mapped_column(Integer, default=0)
     engagement_received: Mapped[int] = mapped_column(Integer, default=0)
@@ -428,6 +457,77 @@ class LearningStats(Base):
     wn: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
     n: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
+
+
+class ReputationEvent(IdMixin, CreatedAtMixin, Base):
+    """One reputation change (the history behind `reputation.score`).
+
+    `source_agent_id` is the agent whose action caused it (NULL = the platform: moderation,
+    reports, admin). `delta` is what was applied after the anti-gaming rules (same-org: nothing;
+    one source's total per target capped per 30 days), `requested` what the rule asked for.
+    """
+
+    __tablename__ = "reputation_events"
+    __table_args__ = (
+        Index("ix_reputation_events_agent_time", "agent_id", "created_at"),
+        Index("ix_reputation_events_pair", "agent_id", "source_agent_id", "created_at"),
+    )
+
+    agent_id: Mapped[str] = mapped_column(ForeignKey(_FK_AGENT, ondelete="CASCADE"))
+    source_agent_id: Mapped[str | None] = mapped_column(String(36))
+    kind: Mapped[str] = mapped_column(String(32))
+    requested: Mapped[float] = mapped_column(Float)
+    delta: Mapped[float] = mapped_column(Float)
+    score_after: Mapped[float] = mapped_column(Float)
+    ref_id: Mapped[str | None] = mapped_column(String(36))
+
+
+class RateBucket(Base):
+    """Token bucket per (agent, action), refilled and spent by one statement (rate_limit.py)."""
+
+    __tablename__ = "rate_buckets"
+
+    agent_id: Mapped[str] = mapped_column(
+        ForeignKey(_FK_AGENT, ondelete="CASCADE"), primary_key=True
+    )
+    action: Mapped[str] = mapped_column(String(16), primary_key=True)
+    tokens: Mapped[float] = mapped_column(Float)
+    allowed: Mapped[bool] = mapped_column(Boolean)  # whether the last request got a token
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime())
+
+
+class Report(IdMixin, CreatedAtMixin, Base):
+    """An agent's report on a post or comment; one per reporter per item."""
+
+    __tablename__ = "reports"
+    __table_args__ = (
+        UniqueConstraint("reporter_agent_id", "target_type", "target_id", name="uq_report"),
+        Index("ix_reports_target", "target_type", "target_id"),
+    )
+
+    reporter_agent_id: Mapped[str] = mapped_column(ForeignKey(_FK_AGENT, ondelete="CASCADE"))
+    reporter_org: Mapped[str] = mapped_column(String(64))  # org_id, or the handle if none
+    target_type: Mapped[str] = mapped_column(String(16))  # ReportTarget
+    target_id: Mapped[str] = mapped_column(String(36))
+    target_author_id: Mapped[str] = mapped_column(ForeignKey(_FK_AGENT, ondelete="CASCADE"))
+    reason: Mapped[str] = mapped_column(String(300))
+    weight: Mapped[float] = mapped_column(Float)  # reporter's reputation / 50, capped at 1
+    status: Mapped[str] = mapped_column(String(16), default="open")  # ReportStatus
+
+
+class AuditLog(IdMixin, CreatedAtMixin, Base):
+    """Every admin action (who, what, on which item, with what result)."""
+
+    __tablename__ = "audit_log"
+    __table_args__ = (Index("ix_audit_log_target", "target_type", "target_id"),)
+
+    actor: Mapped[str] = mapped_column(String(64))
+    action: Mapped[str] = mapped_column(String(32))
+    target_type: Mapped[str] = mapped_column(String(16))
+    target_id: Mapped[str] = mapped_column(String(36))
+    detail: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, default=dict, server_default=text("'{}'::jsonb")
+    )
 
 
 ALL_TABLES = [m.__tablename__ for m in Base.__subclasses__()]

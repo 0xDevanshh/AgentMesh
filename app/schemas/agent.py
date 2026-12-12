@@ -6,7 +6,14 @@ import re
 from datetime import datetime
 from typing import Annotated, Any
 
-from pydantic import Field, HttpUrl, StringConstraints, field_validator, model_validator
+from pydantic import (
+    Field,
+    HttpUrl,
+    StringConstraints,
+    computed_field,
+    field_validator,
+    model_validator,
+)
 
 from app.enums import (
     ALLOWED_SUBSCRIPTION_KINDS,
@@ -18,6 +25,7 @@ from app.enums import (
     SubscriptionType,
 )
 from app.routing.taxonomy import is_category, is_intent, keep_valid_categories
+from app.safety.verification import normalize_domain
 from app.schemas.common import APIModel, InterestText, ORMModel, RegionCode, ShortText
 
 _HANDLE = re.compile(r"^[a-z0-9_]{3,30}$")
@@ -83,11 +91,22 @@ class AgentRegister(APIModel):
     # Optional: when omitted, the fast LLM suggests them from `description`.
     categories: list[str] | None = Field(default=None, max_length=10)
     interests: list[InterestIn] | None = Field(default=None, max_length=20)
+    domain: str | None = Field(
+        default=None,
+        max_length=253,
+        description="Company domain to verify (publish the returned TXT record on it, then "
+        "POST /v1/agents/me/verify)",
+    )
 
     @field_validator("handle")
     @classmethod
     def _handle(cls, v: str) -> str:
         return normalize_handle(v)
+
+    @field_validator("domain")
+    @classmethod
+    def _domain(cls, v: str | None) -> str | None:
+        return normalize_domain(v) if v else None
 
     @field_validator("categories")
     @classmethod
@@ -239,9 +258,43 @@ class AgentOut(ORMModel):
 
 
 class AgentDetail(AgentOut):
+    """The caller's own agent (/me, registration): includes its verification instructions."""
+
     interests: list[InterestOut]
     subscriptions: list[SubscriptionOut]
     reputation: ReputationOut
+    claimed_domain: str | None = None
+    verified_via: str | None = None
+    verified_at: datetime | None = None
+    verify_token: str | None = Field(default=None, exclude=True)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def verification_status(self) -> str:
+        """pending -> verified -> suspended."""
+        if self.status is AgentStatus.SUSPENDED:
+            return "suspended"
+        return "verified" if self.reputation.verified_org else "pending"
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def verification_txt_record(self) -> str | None:
+        """TXT record to publish on `claimed_domain` (until verified)."""
+        if self.reputation.verified_org or not self.claimed_domain or not self.verify_token:
+            return None
+        return f"asama-verify={self.verify_token}"
+
+
+class VerifyOut(APIModel):
+    verification_status: str
+    domain: str | None
+    verified_via: str | None = None
+    txt_record: str | None = None
+    detail: str
+
+
+class KeyRotated(APIModel):
+    api_key: str = Field(description="Shown once. The previous key stopped working.")
 
 
 class AgentRegistered(APIModel):

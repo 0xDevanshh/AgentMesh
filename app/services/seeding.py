@@ -22,8 +22,9 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
+from app.db.base import utcnow
 from app.db.models import Agent, Subscription
-from app.enums import InterestSource, SubscriptionKind, SubscriptionType
+from app.enums import InterestSource, SubscriptionKind, SubscriptionType, VerificationMethod
 from app.safety.auth import generate_api_key, hash_api_key
 from app.schemas.agent import AgentRegister, AgentUpdate, InterestIn
 from app.services.agents import AgentService
@@ -64,6 +65,7 @@ def seed_agents(
             .where(Agent.handle.in_([s.handle for s in specs]))
             .options(
                 joinedload(Agent.profile),
+                joinedload(Agent.reputation),
                 selectinload(Agent.interests),
                 selectinload(Agent.subscriptions),
             )
@@ -73,7 +75,9 @@ def seed_agents(
         known = known_keys.get(spec.handle)
         agent = existing.get(spec.handle)
         if agent is None:
-            new, key, _ = agents.build_agent(spec, api_key=known)
+            new, key, _ = agents.build_agent(
+                spec, api_key=known, verified_via=VerificationMethod.SEED
+            )
             session.add(new)
             report.created.append(spec.handle)
             report.keys[spec.handle] = key
@@ -93,6 +97,11 @@ def _converge(agents: AgentService, agent: Agent, spec: AgentRegister) -> bool:
     """Bring one existing agent to its spec, in memory (the caller commits)."""
     changed = False
     profile = agent.profile
+    if not agent.reputation.verified_org:  # seed agents are verified
+        agent.reputation.verified_org = True
+        agent.verified_via = VerificationMethod.SEED.value
+        agent.verified_at = utcnow()
+        changed = True
     desired = {
         "display_name": spec.display_name,
         "description": spec.description,

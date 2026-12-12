@@ -67,6 +67,9 @@ class ScriptedLLM:
         out = self.outputs.pop(0)
         if isinstance(out, Exception):
             raise out
+        if isinstance(out, dict) and "moderation" in request.schema.model_fields:
+            # Scripted enrichment outputs predate moderation; the model always returns a verdict.
+            out = {"moderation": {"decision": "allow", "labels": [], "reason": ""}, **out}
         return request.schema.model_validate(out)
 
 

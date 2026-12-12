@@ -16,6 +16,7 @@ EXPECTED_TABLES = {
     "reputation", "learning_stats",
     "jobs",  # persisted job queue (added with the worker)
     "dead_letters",  # webhook deliveries that gave up (migration 0002)
+    "reputation_events", "rate_buckets", "reports", "audit_log",  # trust & safety (0008)
 }  # fmt: skip
 
 

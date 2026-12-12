@@ -7,10 +7,12 @@ moment it happens (migration 0006). This module is the batch side, run every
 1. `resolve_ignored`: post notifications still unresolved after the TTL become weak negatives
    ("ignored"), or neutral when they were awareness-type. The trigger learns from them.
 2. `recompute_stats`: rebuild `learning_stats` from the outcome log with exponential decay,
-   weight 0.5 ** (age / half_life). The outcome log's end state per notification (the last
-   `outcome` event) is what `notifications.outcome` / `outcome_at` hold, so the rebuild reads
-   those: the same `learn_w` weights as the trigger, summed per (kind, subject, key). With no
-   decay the rebuild equals the live increments exactly (tests/unit/feedback/test_recompute.py).
+   weight 0.5 ** (age / half_life), times the notification's `learn_weight` (same-org 0,
+   low-reputation recipient 0.5; fixed at routing time, as in the trigger). The outcome log's
+   end state per notification (the last `outcome` event) is what `notifications.outcome` /
+   `outcome_at` hold, so the rebuild reads those: the same `learn_w` weights as the trigger,
+   summed per (kind, subject, key). With no decay the rebuild equals the live increments
+   exactly (tests/unit/feedback/test_recompute.py).
 3. `recompute_offsets`: per-agent threshold offsets from the last 30 days (calibration.py).
 
 Each step is one to three statements, all in one transaction; an advisory lock keeps two
@@ -43,6 +45,7 @@ LOCK_KEY = 7_000_007  # pg_advisory_xact_lock id for the rebuild
 REBUILD_SQL = """
 WITH resolved AS (
   SELECT n.agent_id, n.categories, n.edge_key, p.author_agent_id AS author, n.outcome,
+         n.learn_weight AS lw,
          CASE WHEN CAST(:half_life_days AS double precision) IS NULL THEN 1.0
               ELSE power(0.5, GREATEST(0, EXTRACT(EPOCH FROM (CAST(:now AS timestamptz)
                      - n.outcome_at))) / (CAST(:half_life_days AS double precision) * 86400))
@@ -51,22 +54,22 @@ WITH resolved AS (
   WHERE n.outcome IS NOT NULL AND n.kind = 'post'
 ), parts AS (
   SELECT 'category' AS kind, r.agent_id AS subject, c AS key,
-         learn_w('prior_a', r.outcome) * r.f AS alpha,
-         learn_w('prior_b', r.outcome) * r.f AS beta,
-         learn_w('prior_w', r.outcome) * r.f AS wn, r.f AS n
+         learn_w('prior_a', r.outcome) * r.f * r.lw AS alpha,
+         learn_w('prior_b', r.outcome) * r.f * r.lw AS beta,
+         learn_w('prior_w', r.outcome) * r.f * r.lw AS wn, r.f AS n
     FROM resolved r, unnest(r.categories) AS c
-  UNION ALL SELECT 'category', '', c, learn_w('prior_a', r.outcome) * r.f,
-         learn_w('prior_b', r.outcome) * r.f, learn_w('prior_w', r.outcome) * r.f, r.f
+  UNION ALL SELECT 'category', '', c, learn_w('prior_a', r.outcome) * r.f * r.lw,
+         learn_w('prior_b', r.outcome) * r.f * r.lw, learn_w('prior_w', r.outcome) * r.f * r.lw, r.f
     FROM resolved r, unnest(r.categories) AS c
-  UNION ALL SELECT 'author', r.agent_id, r.author, learn_w('strong_a', r.outcome) * r.f,
-         learn_w('strong_b', r.outcome) * r.f, 0.0, r.f FROM resolved r
-  UNION ALL SELECT 'author', '', '*', learn_w('strong_a', r.outcome) * r.f,
-         learn_w('strong_b', r.outcome) * r.f, 0.0, r.f FROM resolved r
-  UNION ALL SELECT 'edge', '', r.edge_key, learn_w('edge_a', r.outcome) * r.f,
-         learn_w('edge_b', r.outcome) * r.f, 0.0, r.f
+  UNION ALL SELECT 'author', r.agent_id, r.author, learn_w('strong_a', r.outcome) * r.f * r.lw,
+         learn_w('strong_b', r.outcome) * r.f * r.lw, 0.0, r.f FROM resolved r
+  UNION ALL SELECT 'author', '', '*', learn_w('strong_a', r.outcome) * r.f * r.lw,
+         learn_w('strong_b', r.outcome) * r.f * r.lw, 0.0, r.f FROM resolved r
+  UNION ALL SELECT 'edge', '', r.edge_key, learn_w('edge_a', r.outcome) * r.f * r.lw,
+         learn_w('edge_b', r.outcome) * r.f * r.lw, 0.0, r.f
     FROM resolved r WHERE r.edge_key IS NOT NULL
-  UNION ALL SELECT 'edge', '', '*', learn_w('edge_a', r.outcome) * r.f,
-         learn_w('edge_b', r.outcome) * r.f, 0.0, r.f
+  UNION ALL SELECT 'edge', '', '*', learn_w('edge_a', r.outcome) * r.f * r.lw,
+         learn_w('edge_b', r.outcome) * r.f * r.lw, 0.0, r.f
     FROM resolved r WHERE r.edge_key IS NOT NULL
 )
 INSERT INTO learning_stats (kind, subject, key, alpha, beta, wn, n, updated_at)

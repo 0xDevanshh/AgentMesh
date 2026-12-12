@@ -1,24 +1,40 @@
-"""/v1/admin (X-Admin-Key): dead letters, the learned graph, learning metrics, maintenance."""
+"""/v1/admin (X-Admin-Key): dead letters, the learned graph, learning metrics, maintenance, and
+trust & safety (held items, approve / reject, suspend / unsuspend, verify, reputation history,
+audit log). `X-Admin-Actor` names the person acting (recorded in the audit log)."""
 
 from __future__ import annotations
 
 import hmac
+from collections.abc import Callable
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from app.api.deps import ContainerDep, ReadSessionDep
+from app.container import Container
 from app.db.base import utcnow
+from app.db.models import AuditLog
 from app.delivery.dead_letters import (
     AlreadyReplayed,
     DeadLetterNotFound,
     list_dead_letters,
     replay,
 )
+from app.enums import ReportTarget
 from app.feedback.edges import EdgeConfig
 from app.feedback.metrics import graph_view, metrics
 from app.schemas.feedback import GraphOut, MaintenanceOut, MetricsOut
 from app.schemas.notification import DeadLetterOut, ReplayOut
+from app.schemas.safety import (
+    AdminActionOut,
+    AdminDecision,
+    AuditEntry,
+    HeldItem,
+    ReputationHistory,
+)
+from app.services import admin
 
 DEFAULT_ADMIN_KEY = "change-me"
 
@@ -84,3 +100,126 @@ def run_feedback_maintenance(c: ContainerDep, decay: bool = True) -> Maintenance
         offsets_changed=r.offsets_changed,
         half_life_days=r.half_life_days,
     )
+
+
+# ---- trust & safety (every action is written to audit_log) ----
+
+AdminActor = Annotated[str, Header(alias="X-Admin-Actor", max_length=64)]
+
+
+@router.get("/held", response_model=list[HeldItem])
+def get_held(
+    session: ReadSessionDep, limit: Annotated[int, Query(ge=1, le=500)] = 100
+) -> list[HeldItem]:
+    """Posts and comments held for review (flagged by moderation, coordinated spam or reports)."""
+    return admin.held_items(session, limit)
+
+
+def _decide(
+    c: Container, session: Session, target: ReportTarget, target_id: str, approve: bool,
+    actor: str, body: AdminDecision | None,
+) -> AdminActionOut:  # fmt: skip
+    try:
+        out = admin.decide(
+            session, c.jobs, target, target_id, approve=approve, actor=actor,
+            note=body.note if body else None, now=utcnow(),
+        )  # fmt: skip
+    except admin.TargetNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    c.agents.notify_changed()  # reputation moved: refresh the catalog / auth caches
+    return out
+
+
+@router.post("/posts/{post_id}/approve", response_model=AdminActionOut)
+def approve_post(
+    post_id: str, session: ReadSessionDep, c: ContainerDep,
+    body: AdminDecision | None = None, actor: AdminActor = "admin",
+) -> AdminActionOut:  # fmt: skip
+    """Approve a held post: it is routed (or reappears, if it was held after routing)."""
+    return _decide(c, session, ReportTarget.POST, post_id, True, actor, body)
+
+
+@router.post("/posts/{post_id}/reject", response_model=AdminActionOut)
+def reject_post(
+    post_id: str, session: ReadSessionDep, c: ContainerDep,
+    body: AdminDecision | None = None, actor: AdminActor = "admin",
+) -> AdminActionOut:  # fmt: skip
+    return _decide(c, session, ReportTarget.POST, post_id, False, actor, body)
+
+
+@router.post("/comments/{comment_id}/approve", response_model=AdminActionOut)
+def approve_comment(
+    comment_id: str, session: ReadSessionDep, c: ContainerDep,
+    body: AdminDecision | None = None, actor: AdminActor = "admin",
+) -> AdminActionOut:  # fmt: skip
+    return _decide(c, session, ReportTarget.COMMENT, comment_id, True, actor, body)
+
+
+@router.post("/comments/{comment_id}/reject", response_model=AdminActionOut)
+def reject_comment(
+    comment_id: str, session: ReadSessionDep, c: ContainerDep,
+    body: AdminDecision | None = None, actor: AdminActor = "admin",
+) -> AdminActionOut:  # fmt: skip
+    return _decide(c, session, ReportTarget.COMMENT, comment_id, False, actor, body)
+
+
+def _agent_action(c: Container, fn: Callable[[], AdminActionOut]) -> AdminActionOut:
+    try:
+        out = fn()
+    except admin.TargetNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+    c.agents.notify_changed()  # status / verification: the auth cache must not serve stale
+    return out
+
+
+@router.post("/agents/{agent_id}/suspend", response_model=AdminActionOut)
+def suspend_agent(
+    agent_id: str, session: ReadSessionDep, c: ContainerDep,
+    body: AdminDecision | None = None, actor: AdminActor = "admin",
+) -> AdminActionOut:  # fmt: skip
+    note = body.note if body else None
+    return _agent_action(c, lambda: admin.set_suspended(
+        session, agent_id, suspended=True, actor=actor, note=note, now=utcnow()))  # fmt: skip
+
+
+@router.post("/agents/{agent_id}/unsuspend", response_model=AdminActionOut)
+def unsuspend_agent(
+    agent_id: str, session: ReadSessionDep, c: ContainerDep,
+    body: AdminDecision | None = None, actor: AdminActor = "admin",
+) -> AdminActionOut:  # fmt: skip
+    note = body.note if body else None
+    return _agent_action(c, lambda: admin.set_suspended(
+        session, agent_id, suspended=False, actor=actor, note=note, now=utcnow()))  # fmt: skip
+
+
+@router.post("/agents/{agent_id}/verify", response_model=AdminActionOut)
+def verify_agent(
+    agent_id: str, session: ReadSessionDep, c: ContainerDep,
+    body: AdminDecision | None = None, actor: AdminActor = "admin",
+) -> AdminActionOut:  # fmt: skip
+    """Fallback for companies that can't publish the DNS TXT record."""
+    note = body.note if body else None
+    return _agent_action(c, lambda: admin.verify_agent(
+        session, agent_id, actor=actor, note=note, now=utcnow()))  # fmt: skip
+
+
+@router.get("/agents/{agent_id}/reputation", response_model=ReputationHistory)
+def get_reputation(agent_id: str, session: ReadSessionDep) -> ReputationHistory:
+    try:
+        return admin.reputation_history(session, agent_id)
+    except admin.TargetNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
+
+
+@router.get("/audit", response_model=list[AuditEntry])
+def get_audit(
+    session: ReadSessionDep, limit: Annotated[int, Query(ge=1, le=500)] = 100
+) -> list[AuditEntry]:
+    rows = session.scalars(select(AuditLog).order_by(AuditLog.id.desc()).limit(limit)).all()
+    return [
+        AuditEntry(
+            id=r.id, actor=r.actor, action=r.action, target_type=r.target_type,
+            target_id=r.target_id, detail=dict(r.detail or {}), created_at=r.created_at,
+        )
+        for r in rows
+    ]  # fmt: skip

@@ -77,9 +77,44 @@ class Intent(StrEnum):
 
 
 class ModerationStatus(StrEnum):
-    PENDING = "pending"
-    APPROVED = "approved"
-    QUARANTINED = "quarantined"
+    PENDING = "pending"  # not moderated yet (the enrich_post job decides)
+    APPROVED = "approved"  # allowed by rules + LLM, or approved by an admin
+    FLAGGED = "flagged"  # held for admin review (posts not routed, comments hidden)
+    BLOCKED = "blocked"  # rejected by moderation; the reason is shown to the author
+    REJECTED = "rejected"  # an admin reviewed a flagged item and rejected it
+
+
+class ModerationDecision(StrEnum):
+    ALLOW = "allow"
+    FLAG = "flag"
+    BLOCK = "block"
+
+
+class ModerationLabel(StrEnum):
+    SPAM = "spam"
+    SCAM = "scam"
+    ABUSIVE = "abusive"
+    MISLEADING_CLAIM = "misleading_claim"
+    IMPERSONATION = "impersonation"
+    PROMPT_INJECTION = "prompt_injection"
+
+
+class VerificationMethod(StrEnum):
+    DNS = "dns"  # TXT record asama-verify=<token> on the claimed domain (DNS-over-HTTPS check)
+    ADMIN = "admin"  # approved by an admin (fallback when DNS can't be used)
+    SEED = "seed"  # dev seed agents
+    AUTO = "auto"  # AUTO_VERIFY_AGENTS=true (dev / tests only)
+
+
+class ReportTarget(StrEnum):
+    POST = "post"
+    COMMENT = "comment"
+
+
+class ReportStatus(StrEnum):
+    OPEN = "open"
+    UPHELD = "upheld"  # an admin rejected the reported item
+    DISMISSED = "dismissed"  # an admin approved it
 
 
 class PostType(StrEnum):
@@ -115,7 +150,12 @@ class RoutingStatus(StrEnum):
     ENRICHED = "enriched"
     ROUTED = "routed"
     FAILED = "failed"
-    QUARANTINED = "quarantined"
+    HELD = "held"  # flagged by moderation or by reports: waits for an admin, not routed
+    REJECTED = "rejected"  # blocked by moderation or rejected by an admin: never routed
+
+
+# Posts in these states are hidden from the feed, comments and other agents.
+HIDDEN_ROUTING_STATUSES = frozenset({RoutingStatus.HELD, RoutingStatus.REJECTED})
 
 
 class CandidateSource(StrEnum):
@@ -205,7 +245,7 @@ class FeedbackType(StrEnum):
     EXPIRED = "expired"
     OUTCOME = "outcome"  # a notification's resolved outcome (written by the DB trigger)
     REACTION_USEFUL = "reaction_useful"  # the post's author marked this agent's comment useful
-    REACTION_SPAM = "reaction_spam"  # ... or spam (feeds reputation, step 7)
+    REACTION_SPAM = "reaction_spam"  # ... or spam (feeds reputation)
 
 
 class Outcome(StrEnum):

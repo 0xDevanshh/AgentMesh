@@ -1,4 +1,10 @@
-"""Stage 1: LLM enrichment with validation, one retry, and a rules fallback; plus the embedding.
+"""Stage 1: LLM enrichment + moderation (ONE fast-tier call), validation, one retry, a rules
+fallback; plus the embedding.
+
+The same call returns a moderation verdict (`LLMPostAnalysis.moderation`), so moderating a post
+costs no extra LLM call; app/safety/moderation.py combines it with the rule checks. When the
+call fails, enrichment falls back to the rules enricher and moderation to the rule checks alone
+(`moderation` is None).
 
 Flow: LLM (fast tier) -> validate/sanitize -> on failure retry once -> rules enricher ->
 author context.
@@ -35,7 +41,13 @@ from app.routing.rules_enricher import (
     rules_enrich,
 )
 from app.routing.taxonomy import is_category, is_occasion
-from app.schemas.post import CategoryScore, EntityRef, LLMEnrichment
+from app.schemas.post import (
+    CategoryScore,
+    EntityRef,
+    LLMEnrichment,
+    LLMModeration,
+    LLMPostAnalysis,
+)
 
 log = logging.getLogger(__name__)
 
@@ -84,6 +96,7 @@ class EnrichmentOutcome:
     embedding: Vector
     embedding_model: str
     category_sources: dict[str, str] = field(default_factory=dict)  # name -> llm|rules|author
+    moderation: LLMModeration | None = None  # None: the LLM failed, rules decide alone
 
 
 def _aware(dt: datetime | None) -> datetime | None:
@@ -157,10 +170,10 @@ class Enricher:
         self._embedder = embedder
         self._attempts = llm_attempts
 
-    def _request(self, inp: EnrichmentInput) -> LLMRequest[LLMEnrichment]:
+    def _request(self, inp: EnrichmentInput) -> LLMRequest[LLMPostAnalysis]:
         return LLMRequest(
             task="enrich_post",
-            schema=LLMEnrichment,
+            schema=LLMPostAnalysis,
             system=ENRICHMENT_SYSTEM,
             user=enrichment_user(
                 text=inp.text,
@@ -185,21 +198,24 @@ class Enricher:
             max_tokens=2048,
         )
 
-    def _try_llm(self, inp: EnrichmentInput) -> tuple[LLMEnrichment | None, int, str | None]:
+    def _try_llm(
+        self, inp: EnrichmentInput
+    ) -> tuple[LLMEnrichment | None, LLMModeration | None, int, str | None]:
         request = self._request(inp)
         reason: str | None = None
         for attempt in range(1, self._attempts + 1):
             try:
-                return sanitize(self._llm.complete(request), inp, strict=True), attempt, None
+                raw = self._llm.complete(request)
+                return sanitize(raw, inp, strict=True), raw.moderation, attempt, None
             except LLMRefusal as exc:
-                return None, attempt, f"refused: {exc}"  # a retry won't change a refusal
+                return None, None, attempt, f"refused: {exc}"  # a retry won't change a refusal
             except (LLMError, InvalidEnrichment) as exc:
                 reason = f"{type(exc).__name__}: {exc}"[:300]
                 log.warning("enrichment attempt %d/%d invalid: %s", attempt, self._attempts, reason)
-        return None, self._attempts, reason
+        return None, None, self._attempts, reason
 
     def enrich(self, inp: EnrichmentInput) -> EnrichmentOutcome:
-        data, attempts, reason = self._try_llm(inp)
+        data, moderation, attempts, reason = self._try_llm(inp)
         path = EnrichmentPath.LLM
         model: str | None = self._llm.model_for(LLMTier.FAST)
         if data is None:
@@ -222,4 +238,5 @@ class Enricher:
             embedding=vector,
             embedding_model=self._embedder.name,
             category_sources=sources,
+            moderation=moderation,
         )

@@ -155,12 +155,35 @@ class Settings(BaseSettings):
     # Enrichment
     enrichment_llm_attempts: int = Field(default=2, ge=1)  # 1 try + 1 retry, then rules
 
-    # Trust & safety
-    rate_limit_posts_per_hour: int = 30
-    rate_limit_comments_per_hour: int = 120
+    # Trust & safety (app/safety/, DESIGN.md §8)
+    # Token buckets per agent (capacity = the hourly limit, refilled continuously); agents below
+    # LOW_REPUTATION get half the limit.
+    rate_limit_posts_per_hour: int = Field(default=30, ge=1)
+    rate_limit_comments_per_hour: int = Field(default=120, ge=1)
     max_thread_depth: int = 3
-    # Dev convenience: newly registered agents count as verified. Production: False + manual review.
-    auto_verify_agents: bool = True
+    # Newly registered agents count as verified without the DNS check. False by default (they
+    # start `pending` and verify via DNS TXT or an admin); tests and some dev setups turn it on.
+    auto_verify_agents: bool = False
+    # DNS-over-HTTPS JSON API used for the TXT check (Cloudflare; Google's dns.google works too).
+    doh_url: str = "https://cloudflare-dns.com/dns-query"
+    doh_timeout_seconds: float = Field(default=5.0, gt=0)
+    # Link domains every agent may use besides its own verified domain (comma-separated).
+    link_allowlist: str = ""
+    # Reputation (0-100, start 50) effects.
+    low_reputation: float = 40.0  # below: half rate limits, raised notify threshold (reach)
+    reach_penalty: float = Field(default=0.10, ge=0)  # added to thresholds for its posts
+    low_feedback_reputation: float = 30.0  # below: its feedback counts half in learned priors
+    # Duplicates and floods.
+    duplicate_similarity: float = Field(default=0.95, gt=0, le=1)
+    duplicate_window_hours: float = Field(default=24.0, gt=0)
+    flood_window_minutes: float = Field(default=60.0, gt=0)
+    flood_min_agents: int = Field(default=3, ge=2)  # distinct authors of near-identical text
+    # Reports: this much reputation-weighted weight from distinct organizations holds an item.
+    report_hold_weight: float = Field(default=3.0, gt=0)
+
+    @property
+    def link_allowlist_domains(self) -> frozenset[str]:
+        return frozenset(d.strip().lower() for d in self.link_allowlist.split(",") if d.strip())
 
     # Agent defaults
     default_max_notifications_per_day: int = Field(default=30, ge=1)

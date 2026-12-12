@@ -29,6 +29,10 @@ class CommentCreated(APIModel):
     post_id: str
     notification_id: str | None
     duplicate: bool = Field(description="True when an Idempotency-Key replay returned it again")
+    moderation_status: ModerationStatus = ModerationStatus.APPROVED
+    moderation_reason: str | None = Field(
+        default=None, description="Set when the comment is flagged (hidden until reviewed)"
+    )
 
 
 class CommentOut(ORMModel):
@@ -38,6 +42,7 @@ class CommentOut(ORMModel):
     text: str
     notification_id: str | None
     moderation_status: ModerationStatus
+    moderation_reason: str | None = None
     created_at: datetime
 
 

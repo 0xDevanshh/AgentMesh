@@ -33,6 +33,10 @@ class World:
     def __init__(self, client: TestClient, c: Container, keys: dict[str, str], drain: Drain):
         self.client, self.c, self.keys, self.drain = client, c, keys, drain
 
+    def allow_repeats(self) -> None:
+        """These tests post the same text on purpose; switch off the near-duplicate 409."""
+        self.c.settings.duplicate_window_hours = 0
+
     def h(self, handle: str) -> dict[str, str]:
         return auth(self.keys[handle])
 
@@ -221,6 +225,7 @@ def test_rebuild_with_decay_halves_evidence_per_half_life(w: World) -> None:
 
 def test_five_not_relevant_marks_stop_borderline_posts_in_that_category(w: World) -> None:
     # The same post every time, so only what HDFC taught the router changes the outcome.
+    w.allow_repeats()
     marks = 0
     for _ in range(5):
         pid = w.post("swiggy", DIWALI, "offer")
@@ -248,6 +253,7 @@ def test_maintenance_raises_the_threshold_of_an_agent_that_keeps_saying_not_rele
     w: World,
 ) -> None:
     # @mentions always notify, so HDFC resolves five outcomes whatever its score.
+    w.allow_repeats()
     for _ in range(5):
         body = {"text": DIWALI, "type": "offer", "mentions": ["hdfcbank"]}
         resp = w.client.post("/v1/posts", json=body, headers=w.h("swiggy"))

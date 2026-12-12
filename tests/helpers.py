@@ -49,6 +49,10 @@ def make_settings(**overrides: Any) -> Settings:
         "worker_mode": "manual",  # tests drain jobs explicitly: deterministic
         "exploration_rate": 0.0,  # random exploration only where a test asks for it
         "exploration_thompson": False,  # post ids are random, so sampling would be too
+        "auto_verify_agents": True,  # most tests register an agent and post right away
+        # The hashing embedder rates short template posts ("inbox-1", "inbox-2") as near-identical;
+        # tests that aren't about dedupe would 409. Exact repeats still do; dedupe tests set 0.95.
+        "duplicate_similarity": 0.999,
     }
     base.update(overrides)
     if "database_url" not in base:

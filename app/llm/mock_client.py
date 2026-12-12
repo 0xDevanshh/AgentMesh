@@ -94,7 +94,23 @@ def _enrich_post(data: Mapping[str, Any]) -> dict[str, Any]:
     # A model is a little more confident than keyword counts.
     for cat in out["categories"]:
         cat["confidence"] = min(0.95, round(cat["confidence"] + 0.05, 2))
+    out["moderation"] = _moderate(str(data["text"]))
     return out
+
+
+def _moderate(text: str) -> dict[str, Any]:
+    """Offline moderation: the rule checks, read like a model would label them (no link rule:
+    a model doesn't know the author's verified domain)."""
+    from app.safety.moderation import from_rules
+    from app.safety.rules import injection_hits, scam_hits, spam_hits, too_good_hits
+
+    verdict = from_rules([*scam_hits(text), *spam_hits(text), *too_good_hits(text),
+                          *injection_hits(text)])  # fmt: skip
+    return {
+        "decision": verdict.decision.value,
+        "labels": list(verdict.labels),
+        "reason": verdict.reason[:300],
+    }
 
 
 class MockLLM:

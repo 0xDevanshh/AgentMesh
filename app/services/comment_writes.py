@@ -24,7 +24,19 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import CTE, Integer, String, column, func, insert, literal, select, update, values
+from sqlalchemy import (
+    CTE,
+    Integer,
+    String,
+    Text,
+    column,
+    func,
+    insert,
+    literal,
+    select,
+    update,
+    values,
+)
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.sql.dml import UpdateBase
@@ -52,6 +64,8 @@ class NewComment:
     text: str
     notification_id: str | None
     moderation_status: ModerationStatus = ModerationStatus.APPROVED
+    moderation_labels: tuple[str, ...] = ()
+    moderation_reason: str | None = None
     idempotency_key: str | None = None
     fingerprint: str | None = None
     comment_id: str = field(default_factory=uuid7)
@@ -83,6 +97,8 @@ def comment_write(
         column("body", String),
         column("notification_id", String),
         column("moderation", String),
+        column("labels", ARRAY(Text)),
+        column("mod_reason", String),
         column("idem_key", String),
         column("fingerprint", String),
         column("feedback_id", String),
@@ -97,6 +113,8 @@ def comment_write(
                 c.text,
                 c.notification_id,
                 c.moderation_status.value,
+                list(c.moderation_labels),
+                c.moderation_reason,
                 c.idempotency_key,
                 c.fingerprint,
                 c.feedback_id,
@@ -117,6 +135,8 @@ def comment_write(
                 "notification_id",
                 "depth",
                 "moderation_status",
+                "moderation_labels",
+                "moderation_reason",
                 "idempotency_key",
                 "idempotency_fingerprint",
                 "created_at",
@@ -129,6 +149,8 @@ def comment_write(
                 cv.c.notification_id,
                 literal(0, Integer),
                 cv.c.moderation,
+                cv.c.labels,
+                cv.c.mod_reason,
                 cv.c.idem_key,
                 cv.c.fingerprint,
                 ts,
@@ -184,6 +206,7 @@ def comment_write(
                 # Explicit: column defaults are lost when this INSERT becomes a CTE.
                 "categories",
                 "awareness",
+                "learn_weight",
             ],
             select(
                 ins.c.item_id,
@@ -201,6 +224,7 @@ def comment_write(
                 ts,
                 literal([], ARRAY(String)),
                 literal(False),
+                literal(1.0),
             ).where(ins.c.author_agent_id != post_author_id),  # no item for self-replies
         ),
         update(Post)

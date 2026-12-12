@@ -7,7 +7,9 @@ from typing import Annotated
 from fastapi import APIRouter, Header, HTTPException, status
 
 from app.api.deps import ContainerDep, CurrentPrincipal, ReadSessionDep
+from app.api.posts import rate_limited
 from app.db.base import utcnow
+from app.safety.rate_limit import RateLimitedError
 from app.schemas.comment import (
     CommentCreate,
     CommentCreated,
@@ -55,13 +57,22 @@ def create_comment(
     """
     try:
         return c.comments.create(session, agent, post_id, body, idempotency_key)
+    except RateLimitedError as exc:
+        raise rate_limited(exc) from exc
+    except CommentRejectedError as exc:
+        detail = {
+            "message": str(exc),
+            "labels": list(dict.fromkeys(h.label.value for h in exc.hits)),
+            "reasons": [h.as_dict() for h in exc.hits],
+        }
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail) from exc
     except NotVerifiedError as exc:
         raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from exc
     except PostNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "post not found") from exc
     except (AlreadyCommentedError, IdempotencyConflictError) as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
-    except (InvalidNotificationError, CommentRejectedError) as exc:
+    except InvalidNotificationError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
 
 
@@ -70,7 +81,7 @@ def list_comments(
     post_id: str, agent: CurrentPrincipal, session: ReadSessionDep, c: ContainerDep
 ) -> CommentPage:
     try:
-        return CommentPage(items=c.comments.list(session, post_id))
+        return CommentPage(items=c.comments.list(session, post_id, viewer_id=agent.agent_id))
     except PostNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "post not found") from exc
 

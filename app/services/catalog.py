@@ -17,7 +17,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.db.models import Agent, AgentInterest, AgentProfile, Subscription
+from app.db.models import Agent, AgentInterest, AgentProfile, Reputation, Subscription
 from app.enums import AgentStatus, SubscriptionKind, SubscriptionType
 from app.routing.catalog import AgentCatalog, CandidateProfile
 from app.routing.filters import AgentView, SubRule
@@ -78,9 +78,12 @@ def load_catalog(session: Session) -> AgentCatalog:
             AgentProfile.max_notifications_per_day,
             AgentProfile.threshold_offset,
             AgentProfile.offer_catalog,
+            Reputation.score,
             subs.label("subs"),
             interests.label("interests"),
-        ).join(AgentProfile, AgentProfile.agent_id == Agent.id)
+        )
+        .join(AgentProfile, AgentProfile.agent_id == Agent.id)
+        .outerjoin(Reputation, Reputation.agent_id == Agent.id)
     ).all()
     return AgentCatalog(
         CandidateProfile(
@@ -105,6 +108,7 @@ def load_catalog(session: Session) -> AgentCatalog:
             offer_titles=tuple(
                 str(o.get("title", "")) for o in r.offer_catalog or () if o.get("title")
             ),
+            reputation=float(r.score if r.score is not None else 50.0),
         )
         for r in rows
     )

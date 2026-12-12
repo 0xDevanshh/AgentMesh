@@ -25,6 +25,9 @@ class Principal:
     handle: str
     status: AgentStatus
     verified_org: bool
+    reputation: float = 50.0  # within the cache TTL; scales rate limits
+    domain: str | None = None  # the verified company domain (links to it are allowed)
+    org: str | None = None  # org_id, or the handle when the agent has none
 
 
 class AuthCache:
@@ -56,6 +59,11 @@ class AuthCache:
             if len(self._entries) >= self._max:
                 self._entries.clear()  # crude bound; a hot set refills within one TTL
             self._entries[key_hash] = (self._clock() + self._ttl, principal)
+
+    def drop(self, key_hash: str) -> None:
+        """Forget one key at once (key rotation: the old key must stop working immediately)."""
+        with self._lock:
+            self._entries.pop(key_hash, None)
 
     def clear(self) -> None:
         with self._lock:

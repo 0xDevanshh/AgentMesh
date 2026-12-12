@@ -1,10 +1,12 @@
-"""/v1/agents: register, me, interests, subscriptions, webhook."""
+"""/v1/agents: register, me, interests, subscriptions, webhook, verification, key rotation."""
 
 from __future__ import annotations
 
 import json
+from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy import select
 
 from app.api.deps import (
@@ -13,11 +15,14 @@ from app.api.deps import (
     CurrentPrincipal,
     ReadSessionDep,
     SessionDep,
+    bearer,
 )
 from app.db.base import utcnow, uuid7
 from app.db.models import Agent
 from app.delivery.url_guard import UnsafeWebhookURL
 from app.delivery.webhook import Outgoing
+from app.safety.auth import hash_api_key
+from app.safety.verification import DnsLookupError
 from app.schemas.agent import (
     AgentDetail,
     AgentRegister,
@@ -25,8 +30,10 @@ from app.schemas.agent import (
     AgentUpdate,
     InterestOut,
     InterestsPut,
+    KeyRotated,
     SubscriptionCreate,
     SubscriptionOut,
+    VerifyOut,
     WebhookOut,
     WebhookSet,
 )
@@ -155,3 +162,28 @@ def test_webhook(
         latency_ms=res.latency_ms,
         error=res.error,
     )
+
+
+@router.post("/me/verify", response_model=VerifyOut)
+def verify(agent: CurrentPrincipal, session: ReadSessionDep, c: ContainerDep) -> VerifyOut:
+    """Check the `asama-verify=<token>` TXT record on your claimed domain (DNS-over-HTTPS)."""
+    try:
+        return c.agents.verify_dns(session, agent, c.doh)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    except DnsLookupError as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
+
+
+@router.post("/me/keys/rotate", response_model=KeyRotated)
+def rotate_key(
+    agent: CurrentPrincipal,
+    session: ReadSessionDep,
+    c: ContainerDep,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
+) -> KeyRotated:
+    """New API key, shown once. The key used for this call stops working immediately."""
+    assert credentials is not None  # CurrentPrincipal already required it
+    old_hash = hash_api_key(credentials.credentials)
+    key = c.agents.rotate_key(session, agent, old_hash, c.auth_cache.drop)
+    return KeyRotated(api_key=key)

@@ -134,10 +134,11 @@ def test_idempotency_keys_are_per_author(
     assert a["post_id"] != b["post_id"] and b["duplicate"] is False
 
 
-def test_no_key_means_no_dedup(client: TestClient, swiggy_key: str) -> None:
+def test_without_a_key_a_repeat_is_a_near_duplicate(client: TestClient, swiggy_key: str) -> None:
+    """No Idempotency-Key means no replay; the same text again is the duplicate rule's 409."""
     a = post(client, swiggy_key, {"text": DIWALI}).json()
-    b = post(client, swiggy_key, {"text": DIWALI}).json()
-    assert a["post_id"] != b["post_id"]
+    b = post(client, swiggy_key, {"text": DIWALI})
+    assert b.status_code == 409 and b.json()["original_post_id"] == a["post_id"]
 
 
 # ---------- mentions ----------
@@ -178,14 +179,13 @@ def test_job_chain_end_to_end(
 
     before = client.get(url, headers=auth(swiggy_key)).json()
     assert before["status"] == "processing" and before["enrichment"] is None
-    assert [(j["type"], j["status"]) for j in before["jobs"]] == [("moderate_post", "queued")]
+    assert [(j["type"], j["status"]) for j in before["jobs"]] == [("enrich_post", "queued")]
 
-    assert drain() == 3
+    assert drain() == 2  # enrich_post (moderation + enrichment) -> route_post
     after = client.get(url, headers=auth(swiggy_key)).json()
     assert after["status"] == "routed"
     assert after["moderation_status"] == "approved"
     assert [(j["type"], j["status"]) for j in after["jobs"]] == [
-        ("moderate_post", "done"),
         ("enrich_post", "done"),
         ("route_post", "done"),
     ]
@@ -237,8 +237,8 @@ def test_enrichment_failure_retries_then_marks_post_failed(
     def explode(text: str) -> Any:
         raise RuntimeError("embedder down")
 
+    pid = post(client, swiggy_key, {"text": DIWALI}).json()["post_id"]  # embeds at POST time
     container.enricher._embedder.embed = explode  # type: ignore[method-assign]
-    pid = post(client, swiggy_key, {"text": DIWALI}).json()["post_id"]
     drain()
     got = client.get(f"/v1/posts/{pid}", headers=auth(swiggy_key)).json()
     assert got["status"] == "failed"

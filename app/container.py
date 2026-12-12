@@ -33,6 +33,7 @@ from app.routing.judge import Judge
 from app.routing.pipeline import RoutingPipeline
 from app.routing.relations import CategoryGraph
 from app.safety.auth_cache import AuthCache
+from app.safety.verification import DohClient
 from app.services.agents import AgentService
 from app.services.catalog import CatalogCache
 from app.services.comments import CommentService
@@ -65,6 +66,7 @@ class Container:
     responder: Responder
     feedback: FeedbackMaintenance
     feedback_scheduler: FeedbackScheduler
+    doh: DohClient
     # False when the engine was injected (tests share one): the app lifespan must not dispose it.
     owns_engine: bool = True
 
@@ -79,6 +81,7 @@ def build_container(
     autocommit_session_factory: sessionmaker[Session] | None = None,
     webhook_transport: httpx.AsyncBaseTransport | None = None,
     resolver: Resolver | None = None,
+    doh_transport: httpx.BaseTransport | None = None,
 ) -> Container:
     """Wire production implementations.
 
@@ -163,13 +166,14 @@ def build_container(
             idle_min_seconds=settings.worker_idle_min_seconds,
             idle_max_seconds=settings.worker_idle_max_seconds,
         ),
-        posts=PostService(jobs),
-        comments=CommentService(),
+        posts=PostService(jobs, settings, embedder, catalog),
+        comments=CommentService(settings),
         auth_cache=auth_cache,
         webhooks=webhooks,
         dispatcher=dispatcher,
         responder=responder,
         feedback=feedback,
         feedback_scheduler=FeedbackScheduler(feedback, settings.feedback_interval_seconds),
+        doh=DohClient(settings.doh_url, settings.doh_timeout_seconds, transport=doh_transport),
         owns_engine=owns_engine,
     )

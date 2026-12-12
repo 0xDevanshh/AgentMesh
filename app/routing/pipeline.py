@@ -62,7 +62,14 @@ from app.db.models import (
     RoutingDecisionRecord,
 )
 from app.db.query_stats import track_queries
-from app.enums import Decision, EntityType, NotificationKind, NotificationStatus, RoutingStatus
+from app.enums import (
+    HIDDEN_ROUTING_STATUSES,
+    Decision,
+    EntityType,
+    NotificationKind,
+    NotificationStatus,
+    RoutingStatus,
+)
 from app.feedback.edges import EdgeConfig, multipliers
 from app.feedback.priors import Evidence
 from app.feedback.signals import ALL_AUTHORS, StatsSignals, beta_config
@@ -72,6 +79,7 @@ from app.routing.engine import CandidateData, RoutingEngine, RoutingResult
 from app.routing.filters import AgentView
 from app.routing.relations import CategoryGraph
 from app.routing.taxonomy import is_occasion
+from app.safety.reputation import learn_weight
 from app.services.agents import load_agent, to_agent_view
 from app.services.catalog import CatalogCache
 from app.vector.pgvector_index import PgVectorIndex
@@ -117,6 +125,7 @@ class RoutingPipeline:
         author: AgentView,
         now: datetime,
         edge_multipliers: Mapping[str, float] | None = None,
+        reach_penalty: float = 0.0,
     ) -> PostContext:
         direct = dict(enrichment.category_confidence or {}) or {
             c: 0.5 for c in enrichment.categories
@@ -143,6 +152,24 @@ class RoutingPipeline:
             occasion=enrichment.occasion,
             region=enrichment.region,
             valid_to=enrichment.valid_to,
+            reach_penalty=reach_penalty,
+        )
+
+    def _reach_penalty(self, catalog: AgentCatalog, author_id: str) -> float:
+        """Low-reputation authors reach fewer agents: higher thresholds for their posts."""
+        author = catalog.get(author_id)
+        if author is not None and author.reputation < self._settings.low_reputation:
+            return self._settings.reach_penalty
+        return 0.0
+
+    def _learn_weight(self, catalog: AgentCatalog, author_id: str, agent_id: str) -> float:
+        recipient, author = catalog.get(agent_id), catalog.get(author_id)
+        if recipient is None:
+            return 1.0
+        return learn_weight(
+            recipient.reputation,
+            same_org=author is not None and author.org == recipient.org,
+            low_feedback_reputation=self._settings.low_feedback_reputation,
         )
 
     def _author_view(self, session: Session, catalog: AgentCatalog, author_id: str) -> AgentView:
@@ -261,6 +288,9 @@ class RoutingPipeline:
             if loaded.post.routing_status == RoutingStatus.ROUTED:
                 log.info("route_post %s: already routed; skipping", post_id)
                 return None
+            if loaded.post.routing_status in HIDDEN_ROUTING_STATUSES:
+                log.info("route_post %s: held or rejected by moderation; skipping", post_id)
+                return None
             now = utcnow()
             ctx = self.build_context(
                 loaded.post,
@@ -268,6 +298,7 @@ class RoutingPipeline:
                 self._author_view(session, catalog, loaded.post.author_agent_id),
                 now,
                 multipliers(loaded.edge_stats, self._edges),
+                reach_penalty=self._reach_penalty(catalog, loaded.post.author_agent_id),
             )
             since = now - timedelta(hours=self._settings.fatigue_window_hours)
             prepared = self._engine.prepare(
@@ -302,10 +333,16 @@ class RoutingPipeline:
             o.decision is Decision.NOTIFY and o.agent_id not in loaded.already
             for o in result.outcomes
         )
-        return RoutePlan(result, self._writes(loaded, ctx, result, now), new_notifications=fresh)
+        writes = self._writes(loaded, ctx, result, now, catalog)
+        return RoutePlan(result, writes, new_notifications=fresh)
 
     def _writes(
-        self, loaded: _Loaded, ctx: PostContext, result: RoutingResult, now: datetime
+        self,
+        loaded: _Loaded,
+        ctx: PostContext,
+        result: RoutingResult,
+        now: datetime,
+        catalog: AgentCatalog,
     ) -> list[UpdateBase]:
         """Core statements for the job's single combined write (each row touched once)."""
         post_id = loaded.post.id
@@ -341,6 +378,9 @@ class RoutingPipeline:
                         "edge_key": o.edge_key,
                         "categories": learn_cats,
                         "awareness": o.awareness,
+                        "learn_weight": self._learn_weight(
+                            catalog, loaded.post.author_agent_id, o.agent_id
+                        ),
                         "status": NotificationStatus.QUEUED,
                         "kind": NotificationKind.POST,
                         "expires_at": expires,

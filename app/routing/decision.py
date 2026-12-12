@@ -10,7 +10,8 @@ get a sampled score from the caller (prior drawn from its Beta posterior instead
 None = not eligible); those whose sample crosses the notify threshold notify with
 stage=exploration, best margin first, at most `explore_max_per_post` -> per-post cap keeps the
 highest-scoring notifications.
-Per-agent `threshold_offset` shifts both thresholds for that agent.
+Per-agent `threshold_offset` shifts both thresholds for that agent; a low-reputation author's
+`reach_penalty` shifts them for every candidate of its post (`Scored.offset` is the sum).
 """
 
 from __future__ import annotations
@@ -54,6 +55,12 @@ class Scored:
     verdict: JudgeVerdict | None = None
     judge_error: str | None = None
     explore_score: float | None = None  # Thompson-sampled score that triggered exploration
+    reach_penalty: float = 0.0  # the post author's low-reputation penalty (DESIGN.md §8)
+
+    @property
+    def offset(self) -> float:
+        """Total threshold shift: the recipient's learned offset + the author's reach penalty."""
+        return self.profile.threshold_offset + self.reach_penalty
 
     @property
     def total(self) -> float:
@@ -92,7 +99,7 @@ def decide(
     """Set decision + stage on every Scored (mutates in place)."""
     gray: list[Scored] = []
     for s in scored:
-        notify_t, drop_t, _ = cfg.thresholds(s.profile.threshold_offset)
+        notify_t, drop_t, _ = cfg.thresholds(s.offset)
         if s.candidate.mentioned:
             s.set(Decision.NOTIFY, DecisionStage.MENTION)
         elif s.features.occasion_only:
@@ -148,7 +155,7 @@ def _explore(scored: list[Scored], cfg: DecisionConfig, explore: ExploreFn | Non
     for s in scored:
         if s.decision is not Decision.DROP or s.stage not in EXPLORABLE_STAGES:
             continue
-        notify_t, drop_t, _ = cfg.thresholds(s.profile.threshold_offset)
+        notify_t, drop_t, _ = cfg.thresholds(s.offset)
         if not drop_t - cfg.explore_below_drop <= s.total < notify_t:
             continue
         sampled = explore(s)
@@ -162,7 +169,7 @@ def _explore(scored: list[Scored], cfg: DecisionConfig, explore: ExploreFn | Non
 
 
 def _by_midpoint(s: Scored, cfg: DecisionConfig) -> Decision:
-    _, _, midpoint = cfg.thresholds(s.profile.threshold_offset)
+    _, _, midpoint = cfg.thresholds(s.offset)
     return Decision.NOTIFY if s.total >= midpoint else Decision.DROP
 
 

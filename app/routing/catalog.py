@@ -24,6 +24,12 @@ class CandidateProfile:
     threshold_offset: float = 0.0
     aliases: tuple[str, ...] = ()  # for entity resolution (AgentDirectory)
     offer_titles: tuple[str, ...] = ()  # catalog offer titles: lets the judge check a real action
+    reputation: float = 50.0  # 0-100 (app/safety/reputation.py)
+
+    @property
+    def org(self) -> str:
+        """Organization key: org_id, or the handle for an agent without one."""
+        return self.view.org_id or self.view.handle
 
     @property
     def agent_id(self) -> str:
@@ -74,6 +80,13 @@ class AgentCatalog:
                 if p.view.status is not AgentStatus.SUSPENDED
             )
         return self._directory
+
+    def same_org(self, agent_id: str) -> frozenset[str]:
+        """The agent's id plus every agent of the same organization."""
+        me = self._by_id.get(agent_id)
+        if me is None:
+            return frozenset({agent_id})
+        return frozenset(p.agent_id for p in self._by_id.values() if p.org == me.org)
 
     def __len__(self) -> int:
         return len(self._by_id)

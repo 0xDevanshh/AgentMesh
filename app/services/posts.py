@@ -1,4 +1,10 @@
-"""Post use cases: create (verified check, idempotency, mentions), read, feed."""
+"""Post use cases: create (verified check, safety checks, idempotency, mentions), read, feed.
+
+Safety at create time (app/services/post_checks.py): rule checks and impersonation (422), the
+rate limit (429), near-duplicates of the author's own recent posts (409) and coordinated copies
+across agents (flagged). Held and rejected posts are hidden from everyone but their author and
+admins.
+"""
 
 from __future__ import annotations
 
@@ -9,17 +15,28 @@ import json
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Any
+from datetime import datetime
 
-from sqlalchemy import String, insert, literal, null, select, union_all
+from sqlalchemy import case, func, insert, literal, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, joinedload
 
+from app.config import Settings
 from app.db.base import utcnow, uuid7
 from app.db.models import Agent, Job, Post
-from app.enums import AgentStatus, EnrichmentPath, ModerationStatus, PostType, RoutingStatus
+from app.embeddings.base import Embedder
+from app.enums import (
+    HIDDEN_ROUTING_STATUSES,
+    EnrichmentPath,
+    ModerationLabel,
+    ModerationStatus,
+    PostType,
+    RoutingStatus,
+)
 from app.llm.usage import merge_summaries
+from app.safety import dedupe
 from app.safety.auth_cache import Principal
+from app.safety.rate_limit import POSTS, raise_if_limited
 from app.schemas.post import (
     AgentRef,
     CategoryScore,
@@ -29,8 +46,10 @@ from app.schemas.post import (
     PostCreate,
     PostOut,
 )
+from app.services import post_checks as checks
+from app.services.catalog import CatalogCache
 from app.workers.queue import SQLJobQueue
-from app.workers.tasks import MODERATE_POST
+from app.workers.tasks import FIRST_POST_JOB
 
 # Inline mentions: "@phonepe" but not emails ("a@b.com") or "@@x".
 _INLINE_MENTION = re.compile(r"(?<![\w@.])@([A-Za-z0-9_]{3,30})\b")
@@ -66,13 +85,6 @@ class CreatedPost:
     duplicate: bool
 
 
-@dataclass(frozen=True)
-class _Existing:
-    post_id: str
-    fingerprint: str | None
-    routing_status: str
-
-
 def public_status(routing_status: str) -> str:
     return "processing" if routing_status in _PROCESSING else routing_status
 
@@ -104,75 +116,123 @@ def decode_cursor(cursor: str) -> str:
     return value
 
 
+COORDINATED = "coordinated"  # moderation label for copies posted by several agents
+
+
+def _coordinated_reason(flood: dict[str, str]) -> str:
+    return (
+        f"coordinated spam: near-identical text posted by {len(set(flood.values())) + 1} "
+        "agents within the hour"
+    )
+
+
+def flag_coordinated(session: Session, post_ids: list[str], now: datetime) -> None:
+    """Flag (hold, hide) the other agents' copies; the moderation trigger lowers their
+    authors' reputation. One statement."""
+    labels = Post.moderation_labels
+    add = [ModerationLabel.SPAM.value, COORDINATED]
+    session.execute(
+        update(Post)
+        .where(
+            Post.id.in_(post_ids),
+            Post.moderation_status.not_in([ModerationStatus.BLOCKED, ModerationStatus.REJECTED]),
+        )
+        .values(
+            moderation_status=ModerationStatus.FLAGGED,
+            routing_status=RoutingStatus.HELD,
+            moderation_labels=case(
+                (labels.contains(add), labels), else_=func.array_cat(labels, add)
+            ),
+            moderation_reason=func.coalesce(
+                Post.moderation_reason, "coordinated spam: posted by several agents"
+            ),
+        )
+    )
+    session.commit()  # no-op on an autocommit session
+
+
+def visible_to(post: Post, viewer_agent_id: str | None, is_admin: bool = False) -> bool:
+    """Held / rejected posts: only their author and admins see them."""
+    if post.routing_status not in HIDDEN_ROUTING_STATUSES:
+        return True
+    return is_admin or post.author_agent_id == viewer_agent_id
+
+
 class PostService:
-    def __init__(self, queue: SQLJobQueue) -> None:
+    def __init__(
+        self,
+        queue: SQLJobQueue,
+        settings: Settings,
+        embedder: Embedder,
+        catalog: CatalogCache | None = None,
+    ) -> None:
         self._queue = queue
+        self._settings = settings
+        self._embedder = embedder
+        self._catalog = catalog
 
     # ---- create ----
     #
-    # Round trips (Neon is ~135 ms away): auth is cached; at most ONE read (idempotency key and
-    # mentions together, skipped when there are neither) and ONE write (the post and its first
-    # job in a single statement, so they commit together without BEGIN/COMMIT).
+    # Round trips (Neon is ~135 ms away): auth is cached; rule checks are in process; ONE read
+    # (rate token as a CTE, idempotency key, mentions, near-duplicates, coordinated copies) and
+    # ONE write (the post and its first job in a single statement). A rule rejection costs one
+    # statement (rate token + reputation); a detected coordinated flood one more (flag the
+    # other copies).
 
     def _mention_handles(self, author: Principal, req: PostCreate) -> list[str]:
         handles = list(req.mentions)
         handles += [h.lower() for h in _INLINE_MENTION.findall(req.text)]
         return [h for h in dict.fromkeys(handles) if h != author.handle]
 
-    def _lookup(
-        self, session: Session, author_id: str, key: str | None, handles: list[str]
-    ) -> tuple[_Existing | None, dict[str, str]]:
-        """One statement: the post already created with this Idempotency-Key (if any) and the
-        ids of the mentioned (non-suspended) handles."""
-        # Both branches return rows of one shape: (kind, id, value, status).
-        by_key = select(
-            literal("post", String).label("kind"),
-            Post.id.label("id"),
-            Post.idempotency_fingerprint.label("value"),
-            Post.routing_status.label("status"),
-        ).where(Post.author_agent_id == author_id, Post.idempotency_key == key)
-        by_handle = select(
-            literal("agent", String).label("kind"),
-            Agent.id.label("id"),
-            Agent.handle.label("value"),
-            null().label("status"),
-        ).where(Agent.handle.in_(handles), Agent.status != AgentStatus.SUSPENDED)
-        stmt: Any
-        if key and handles:
-            stmt = union_all(by_key, by_handle)
-        elif key:
-            stmt = by_key
-        elif handles:
-            stmt = by_handle
-        else:
-            return None, {}
-        existing, found = None, {}
-        for row in session.execute(stmt):
-            if row.kind == "post":
-                existing = _Existing(row.id, row.value, row.status)
-            else:
-                found[row.value] = row.id
-        return existing, found
-
     def create(
         self, session: Session, author: Principal, req: PostCreate, idempotency_key: str | None
     ) -> CreatedPost:
         """`session` should be an autocommit session: the insert is a single statement."""
         if not author.verified_org:
-            raise NotVerifiedError("only verified agents can post")
+            raise NotVerifiedError("only verified agents can post (POST /v1/agents/me/verify)")
         if req.expires_at is not None and req.expires_at <= utcnow():
             raise ValueError("expires_at must be in the future")
+        now, settings = utcnow(), self._settings
+        catalog = self._catalog.get() if self._catalog is not None else None
+        hits = checks.rule_hits(settings, author, req.text, req.type, req.mentions, catalog)
+        if blocked := checks.blocking(hits):
+            tokens, allowed = checks.reject(session, settings, author, blocked, now)
+            raise_if_limited(POSTS, checks.post_limit(settings, author), tokens, allowed)
+            raise checks.ContentRejectedError(blocked)
+
         fingerprint = _fingerprint(req)
         handles = self._mention_handles(author, req)
-        existing, found = self._lookup(session, author.agent_id, idempotency_key, handles)
-        if existing is not None:
-            return self._replay(existing, fingerprint)
-        unknown = [h for h in handles if h not in found]
+        vector = [float(x) for x in self._embedder.embed([req.text])[0]]
+        digest = dedupe.text_hash(req.text)
+        found = checks.lookup(
+            session,
+            settings,
+            author,
+            key=idempotency_key,
+            handles=handles,
+            vector=vector,
+            digest=digest,
+            now=now,
+        )
+        session.commit()  # no-op on an autocommit session
+        if found.existing is not None:
+            return self._replay(found.existing, fingerprint)
+        raise_if_limited(POSTS, checks.post_limit(settings, author), found.tokens, found.allowed)
+        unknown = [h for h in handles if h not in found.found]
         if unknown:
             raise UnknownMentionsError(unknown)
+        if found.duplicate_of is not None:
+            raise checks.DuplicatePostError(found.duplicate_of)
 
-        post_id, now = uuid7(), utcnow()
-        job = self._queue.new_job_row(MODERATE_POST, {"post_id": post_id}, subject_id=post_id)
+        labels = list(dict.fromkeys(h.label.value for h in hits))  # FLAG hits: held by the job
+        reasons = [h.detail for h in hits]
+        coordinated = dedupe.is_coordinated(set(found.flood.values()), settings.flood_min_agents)
+        if coordinated:
+            labels = list(dict.fromkeys([*labels, ModerationLabel.SPAM.value, COORDINATED]))
+            reasons.append(_coordinated_reason(found.flood))
+
+        post_id = uuid7()
+        job = self._queue.new_job_row(FIRST_POST_JOB, {"post_id": post_id}, subject_id=post_id)
         post_cte = (
             pg_insert(Post)
             .values(
@@ -180,12 +240,16 @@ class PostService:
                 author_agent_id=author.agent_id,
                 body=req.text,
                 post_type=req.type.value if req.type else None,
-                mentions=[found[h] for h in handles],
+                mentions=[found.found[h] for h in handles],
                 expires_at=req.expires_at,
                 idempotency_key=idempotency_key,
                 idempotency_fingerprint=fingerprint if idempotency_key else None,
                 moderation_status=ModerationStatus.PENDING,
+                moderation_labels=labels,
+                moderation_reason="; ".join(reasons)[:500] or None,
                 routing_status=RoutingStatus.QUEUED,
+                text_hash=digest,
+                text_embedding=vector,
                 created_at=now,
             )
             # A concurrent request with the same Idempotency-Key may have won the race.
@@ -209,15 +273,20 @@ class PostService:
         inserted = session.execute(job_insert).first()
         session.commit()  # no-op on an autocommit session
         if inserted is None:  # lost the Idempotency-Key race: replay the winner
-            existing, _ = self._lookup(session, author.agent_id, idempotency_key, [])
-            if existing is None:
+            again = checks.lookup(
+                session, settings, author, key=idempotency_key, handles=[], vector=vector,
+                digest=digest, now=now,
+            )  # fmt: skip
+            if again.existing is None:
                 raise RuntimeError(f"post insert for {author.handle} was skipped unexpectedly")
-            return self._replay(existing, fingerprint)
+            return self._replay(again.existing, fingerprint)
+        if coordinated:
+            flag_coordinated(session, list(found.flood), now)
         self._queue.notify()  # wake the in-process worker now (it would otherwise poll)
         return CreatedPost(post_id, RoutingStatus.QUEUED, duplicate=False)
 
     @staticmethod
-    def _replay(existing: _Existing, fingerprint: str) -> CreatedPost:
+    def _replay(existing: checks.Existing, fingerprint: str) -> CreatedPost:
         if existing.fingerprint != fingerprint:
             raise IdempotencyConflictError(
                 "Idempotency-Key was already used with a different request body"
@@ -239,7 +308,7 @@ class PostService:
     ) -> tuple[list[Post], str | None]:
         q = (
             select(Post)
-            .where(Post.routing_status != RoutingStatus.QUARANTINED)
+            .where(Post.routing_status.not_in(list(HIDDEN_ROUTING_STATUSES)))
             .options(joinedload(Post.enrichment))
             .order_by(Post.id.desc())  # UUIDv7: newest first
             .limit(limit + 1)
@@ -310,6 +379,8 @@ class PostService:
                     status=public_status(p.routing_status),
                     routing_status=p.routing_status,
                     moderation_status=p.moderation_status,
+                    moderation_labels=list(p.moderation_labels or ()),
+                    moderation_reason=p.moderation_reason,
                     created_at=p.created_at,
                     comment_count=p.comment_count,
                     enrichment=enrichment,

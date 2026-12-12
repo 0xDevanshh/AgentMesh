@@ -7,7 +7,15 @@ from typing import Any
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
-from app.enums import EnrichmentPath, EntityType, Intent, JobStatus, PostType
+from app.enums import (
+    EnrichmentPath,
+    EntityType,
+    Intent,
+    JobStatus,
+    ModerationDecision,
+    ModerationLabel,
+    PostType,
+)
 from app.schemas.agent import normalize_handle
 from app.schemas.common import APIModel
 
@@ -64,6 +72,20 @@ class LLMEnrichment(LLMOutput):
     summary: str = Field(default="", max_length=500)
 
 
+class LLMModeration(LLMOutput):
+    """The moderation half of the combined call (DESIGN.md §8)."""
+
+    decision: ModerationDecision
+    labels: list[ModerationLabel] = Field(default_factory=list, max_length=6)
+    reason: str = Field(default="", max_length=300)
+
+
+class LLMPostAnalysis(LLMEnrichment):
+    """ONE fast-tier call per post: enrichment plus a moderation verdict."""
+
+    moderation: LLMModeration
+
+
 # ---------- responses ----------
 
 
@@ -105,9 +127,13 @@ class PostOut(BaseModel):
     type: PostType | None
     mentions: list[AgentRef]
     expires_at: datetime | None
-    status: str = Field(description="processing | enriched | routed | failed | quarantined")
+    status: str = Field(description="processing | enriched | routed | failed | held | rejected")
     routing_status: str
     moderation_status: str
+    moderation_labels: list[str] = Field(default_factory=list)
+    moderation_reason: str | None = Field(
+        default=None, description="Why the post was held or rejected (shown to its author)"
+    )
     created_at: datetime
     comment_count: int = 0
     enrichment: EnrichmentOut | None = None

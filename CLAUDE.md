@@ -94,6 +94,12 @@ notified unless they hold a `competitive_intel` subscription (DESIGN.md §5, har
 - Tests use `LLM_PROVIDER=mock`, `EMBEDDER=hashing`, no model downloads. DB tests use **`TEST_DATABASE_URL` only** (conftest asserts it differs from `DATABASE_URL`): migrations run once per session and the 15 seed agents are committed once (`seeded` fixture gives their keys), each test runs in a transaction that is rolled back (app commits become SAVEPOINT releases). Tests that don't request `seeded` start from empty tables (a TRUNCATE inside the rolled-back transaction); `committed_db` is for tests that need real commits across connections. Pure-logic tests (scoring, features, graph, reasons, enrichment parsing) must not request DB fixtures (they run in `make test-fast`; DB tests get the `db` marker automatically).
 - In tests, autocommit sessions join the test transaction without a savepoint: **never call `session.rollback()` on one** (it rolls back the whole test transaction). Containers built in a test must get both `session_factory` and `autocommit_session_factory`, or a second connection will block on the test's TRUNCATE locks.
 - Round trips are the cost (~80–135 ms each to Neon). Prefer one statement (CTEs, `RETURNING`, `ON CONFLICT`) over read-then-write; use autocommit sessions for reads and single-statement writes; bulk-load test data with `tests/bulk_load.py` (binary COPY). Heavy tests get `@pytest.mark.slow`.
+- Trust & safety in tests: `make_settings` turns `AUTO_VERIFY_AGENTS` on and sets
+  `DUPLICATE_SIMILARITY=0.999` (the hashing embedder rates short template posts as
+  near-identical); tests about verification or dedupe set the production values themselves.
+  Tests that repeat the same post on purpose must switch the duplicate check off. Reputation is
+  written only by the SQL function `rep_apply()` (and the triggers that call it); never UPDATE
+  `reputation.score` in app code.
 - Seed agents are hosted: after delivery the `respond_hosted` job comments on their behalf. Routing / delivery tests that assert notification statuses use `seeded_external` (same agents, nobody answers); notification queries in tests filter `kind == "post"` (comment items share the table).
 - Routing must use a fixed number of SQL statements per post (`tests/integration/test_routing_queries.py`); never add per-candidate queries.
 - Secrets: never print, log or commit `DATABASE_URL` / `TEST_DATABASE_URL` (they're `SecretStr`; use `describe_url()` for labels).
@@ -118,6 +124,7 @@ make demo-fresh    # DEV only: reset-db + migrate + seed (asks first); restart m
 make demo-delivery # PhonePe signed webhook + HDFC inbox (needs ALLOW_LOCAL_WEBHOOKS=true make run)
 make demo      # DEV only (asks): reset + seed, start the API, 5 POST → ROUTE → RESPOND scenarios
 make demo-external # same, Diwali only, PhonePe as an external agent via agents_sim/sdk.py
+make demo-safety   # trust & safety timeline (mock LLM, TEST db: empties + re-seeds it)
 make eval      # routing quality report on labeled set
 make simulate  # learning-loop simulation on the TEST db (mock LLM) -> docs/learning_curve.md
 make lint      # ruff + mypy

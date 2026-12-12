@@ -2,11 +2,12 @@
 
 Only the author of the post a comment replies to may react. A reaction resolves the commenter's
 notification for that post (useful -> strong positive, spam -> strong negative; DESIGN.md §7) and
-logs a `reaction_*` feedback event against the commenter, which Prompt 7's reputation reads.
+logs a `reaction_*` feedback event against the commenter, and changes the commenter's reputation
+(spam -3, useful +1; source = the post's author, so the same-org and per-source caps apply).
 
 Round trips: ONE read (the comment, its post's author, the commenter's notification and any
-earlier reaction) and ONE write (outcome UPDATE + event INSERT as a CTE). One reaction per
-comment: repeating it is idempotent, changing it is a conflict.
+earlier reaction) and ONE write (outcome UPDATE + event INSERT as CTEs, selecting the reputation
+change). One reaction per comment: repeating it is idempotent, changing it is a conflict.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from app.db.base import uuid7
 from app.db.models import Comment, FeedbackEvent, Notification, Post
 from app.enums import FeedbackType, NotificationKind, Outcome, OutcomeSource, ReactionKind
 from app.feedback.events import outcome_values
+from app.safety.reputation import rep_apply
 from app.schemas.comment import ReactionOut
 
 REACTIONS: dict[ReactionKind, tuple[FeedbackType, Outcome, OutcomeSource]] = {
@@ -99,6 +101,8 @@ def react(
         raise ReactionConflictError("this comment already has a different reaction")
 
     ftype, outcome, source = REACTIONS[reaction]
+    rep_kind = "spam_reaction" if reaction is ReactionKind.SPAM else "useful_reaction"
+    rep = select(rep_apply(row.author_agent_id, agent_id, rep_kind, now, ref=comment_id))
     event = insert(FeedbackEvent).values(
         id=uuid7(),
         notification_id=row.nid,
@@ -109,7 +113,7 @@ def react(
         created_at=now,
     )
     if row.nid is None:
-        session.execute(event)
+        session.execute(rep.add_cte(event.cte("event")))
     else:
         touched = (
             update(Notification)
@@ -120,6 +124,6 @@ def react(
             .cte("touched")
         )
         # Postgres runs a data-modifying CTE even when the outer statement doesn't read it.
-        session.execute(event.add_cte(touched))
+        session.execute(rep.add_cte(touched, event.cte("event")))
     session.commit()  # no-op on an autocommit session
     return ReactionOut(comment_id=comment_id, reaction=reaction, notification_id=row.nid)

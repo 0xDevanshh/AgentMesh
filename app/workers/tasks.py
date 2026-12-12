@@ -1,11 +1,14 @@
-"""Post pipeline jobs: moderate_post -> enrich_post -> route_post (-> deliver_notifications).
+"""Post pipeline jobs: enrich_post (enrichment + moderation) -> route_post (-> deliver).
 
 Each handler is idempotent (safe to re-run after a crash). Its writes go through `ctx.write` and
 run as one statement with the job's completion and the next stage's job (already claimed, so the
 same worker runs it next; app/workers/queue.py).
-- moderate_post: STUB, approves everything (real moderation: Prompt 7). Autocommit, 1 round trip.
-- enrich_post:   DESIGN.md §5 stage 1 (LLM + rules fallback + embedding). Autocommit: 1 read +
-                 1 write; the author and the agent directory come from the catalog cache.
+- enrich_post:   DESIGN.md §5 stage 1 + §8 moderation in ONE fast-tier LLM call (rules fallback
+                 for both), embedding. The verdict is combined with the rule flags stored at
+                 POST time: allow -> enriched + route_post; flag -> held (an admin decides);
+                 block -> rejected (reason shown to the author). Autocommit: 1 read + 1 write;
+                 the author and the agent directory come from the catalog cache.
+                 (`moderate_post`, the old first stage, is an alias for queued legacy jobs.)
 - route_post:    DESIGN.md §5 stages 2-4 (app/routing/pipeline.py). Transactional (HNSW settings
                  are transaction-local): BEGIN + 4 reads + 1 write + COMMIT.
 """
@@ -22,18 +25,32 @@ from sqlalchemy.orm import Session
 from app.db.base import utcnow
 from app.db.models import Post, PostEnrichment
 from app.delivery.dispatcher import DELIVER_NOTIFICATIONS
-from app.enums import ModerationStatus, PostType, RoutingStatus, SubscriptionKind
+from app.enums import (
+    ModerationDecision,
+    ModerationStatus,
+    PostType,
+    RoutingStatus,
+    SubscriptionKind,
+)
 from app.routing.enrichment import Enricher
 from app.routing.pipeline import RoutingPipeline
 from app.routing.rules_enricher import EnrichmentInput
+from app.safety.moderation import ModerationVerdict, combine_base
 from app.services.catalog import CatalogCache
 from app.workers.queue import JobContext, SQLJobQueue
 
 log = logging.getLogger(__name__)
 
-MODERATE_POST = "moderate_post"
+MODERATE_POST = "moderate_post"  # legacy first stage; runs enrich_post
 ENRICH_POST = "enrich_post"
 ROUTE_POST = "route_post"
+FIRST_POST_JOB = ENRICH_POST
+
+_ROUTING_FOR = {
+    ModerationDecision.ALLOW: RoutingStatus.ENRICHED,
+    ModerationDecision.FLAG: RoutingStatus.HELD,
+    ModerationDecision.BLOCK: RoutingStatus.REJECTED,
+}
 
 
 def mark_post_failed(session: Session, payload: dict[str, Any], error: str) -> None:
@@ -49,32 +66,21 @@ class PostPipeline:
         self._catalog = catalog
 
     def register(self, queue: SQLJobQueue) -> None:
-        queue.register(
-            MODERATE_POST, self.moderate_post, on_failed=mark_post_failed, transactional=False
-        )
-        queue.register(
-            ENRICH_POST, self.enrich_post, on_failed=mark_post_failed, transactional=False
-        )
+        for name in (ENRICH_POST, MODERATE_POST):
+            queue.register(name, self.enrich_post, on_failed=mark_post_failed, transactional=False)
         queue.register(ROUTE_POST, self.route_post, on_failed=mark_post_failed)
-
-    def moderate_post(self, ctx: JobContext, payload: dict[str, Any]) -> None:
-        post_id = payload["post_id"]
-        # STUB: approve everything. Prompt 7 replaces this with rules + LLM classification,
-        # setting moderation_status=quarantined (and stopping the chain) for violations.
-        # A deleted post updates nothing here and is skipped by enrich_post.
-        approve = {
-            "moderation_status": ModerationStatus.APPROVED,
-            "routing_status": RoutingStatus.MODERATED,
-        }
-        ctx.write(update(Post).where(Post.id == post_id).values(**approve))
-        ctx.enqueue(ENRICH_POST, {"post_id": post_id}, subject_id=post_id)
 
     def enrich_post(self, ctx: JobContext, payload: dict[str, Any]) -> None:
         post_id = payload["post_id"]
         post = ctx.session.execute(
-            select(Post.body, Post.post_type, Post.author_agent_id, Post.expires_at).where(
-                Post.id == post_id
-            )
+            select(
+                Post.body,
+                Post.post_type,
+                Post.author_agent_id,
+                Post.expires_at,
+                Post.moderation_labels,
+                Post.moderation_reason,
+            ).where(Post.id == post_id)
         ).first()
         if post is None:
             log.warning("post %s no longer exists; skipping", post_id)
@@ -122,10 +128,29 @@ class PostPipeline:
         }
         upsert = pg_insert(PostEnrichment).values(post_id=post_id, **values)
         ctx.write(upsert.on_conflict_do_update(index_elements=["post_id"], set_=values))
-        ctx.write(
-            update(Post).where(Post.id == post_id).values(routing_status=RoutingStatus.ENRICHED)
+        # Rule FLAG hits stored at POST time (and coordinated-spam labels) are the base; the
+        # LLM's verdict can only make it stricter.
+        labels = list(post.moderation_labels or ())
+        base = ModerationVerdict(
+            ModerationDecision.FLAG if labels else ModerationDecision.ALLOW,
+            tuple(labels),
+            post.moderation_reason or "",
         )
-        ctx.enqueue(ROUTE_POST, {"post_id": post_id}, subject_id=post_id)
+        verdict = combine_base(base, outcome.moderation)
+        # Only a pending post is decided here: a flood flag or an admin decision made in the
+        # meantime stands (and route_post skips held / rejected posts).
+        ctx.write(
+            update(Post)
+            .where(Post.id == post_id, Post.moderation_status == ModerationStatus.PENDING)
+            .values(
+                moderation_status=verdict.status,
+                moderation_labels=list(verdict.labels),
+                moderation_reason=verdict.reason or None,
+                routing_status=_ROUTING_FOR[verdict.decision],
+            )
+        )
+        if verdict.decision is ModerationDecision.ALLOW:
+            ctx.enqueue(ROUTE_POST, {"post_id": post_id}, subject_id=post_id)
 
     def route_post(self, ctx: JobContext, payload: dict[str, Any]) -> None:
         plan = self._router.route(ctx.session, payload["post_id"])

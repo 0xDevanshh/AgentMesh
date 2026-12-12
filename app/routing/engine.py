@@ -215,7 +215,9 @@ class RoutingEngine:
                 sim_ceil=cfg.sim_ceil,
                 declared_min_cosine=cfg.declared_min_cosine,
             )
-            scored.append(Scored(c, profile, f, score(f, cfg.weights)))
+            scored.append(
+                Scored(c, profile, f, score(f, cfg.weights), reach_penalty=post.reach_penalty)
+            )
         t_feat = t()
         return Prepared(
             cset=cset,
@@ -330,7 +332,7 @@ class RoutingEngine:
     ) -> CandidateOutcome:
         assert s.decision is not None and s.stage is not None
         d = self.cfg.decision
-        notify_t, drop_t, _ = d.thresholds(s.profile.threshold_offset)
+        notify_t, drop_t, _ = d.thresholds(s.offset)
         if filtered is not None:
             reason = filter_reason(*filtered)
         else:
@@ -353,6 +355,7 @@ class RoutingEngine:
                 "notify": notify_t,
                 "drop": drop_t,
                 "offset": s.profile.threshold_offset,
+                "reach_penalty": s.reach_penalty,
             },
             "exploration": {"sampled_score": s.explore_score}
             if s.explore_score is not None

@@ -23,6 +23,7 @@ from app.db.models import Agent, Comment, Notification
 from app.delivery.payload import build_payload, payload_columns, with_payload_joins
 from app.enums import NotificationKind, NotificationStatus, OutcomeSource
 from app.feedback.events import ack_label, outcome_values
+from app.safety.moderation import HIDDEN_COMMENT_STATUSES
 from app.schemas.notification import AckOut, InboxComment, InboxItem, InboxPage
 
 Commenter = aliased(Agent, name="commenter")
@@ -63,7 +64,14 @@ def inbox_page(
     stmt = (
         stmt.outerjoin(Comment, Comment.id == Notification.comment_id)
         .outerjoin(Commenter, Commenter.id == Comment.author_agent_id)
-        .where(Notification.agent_id == agent_id)
+        .where(
+            Notification.agent_id == agent_id,
+            # A flagged reply reaches the post's author only once an admin approves it.
+            or_(
+                Comment.id.is_(None),
+                Comment.moderation_status.not_in(list(HIDDEN_COMMENT_STATUSES)),
+            ),
+        )
     )
     if status is InboxFilter.PENDING:
         stmt = stmt.where(

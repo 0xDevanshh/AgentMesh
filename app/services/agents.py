@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, cast
 
 from sqlalchemy import Table, delete, select, update
@@ -28,13 +28,22 @@ from app.enums import (
     OutcomeSource,
     SubscriptionKind,
     SubscriptionType,
+    VerificationMethod,
 )
 from app.feedback.events import negative_after_mute
 from app.llm.base import LLMClient
 from app.routing.filters import AgentView, SubRule
 from app.safety.auth import generate_api_key, generate_webhook_secret, hash_api_key
 from app.safety.auth_cache import Principal
-from app.schemas.agent import AgentRegister, AgentUpdate, InterestIn, SubscriptionCreate
+from app.safety.reputation import START as START_REPUTATION
+from app.safety.verification import DohClient, new_token, txt_record
+from app.schemas.agent import (
+    AgentRegister,
+    AgentUpdate,
+    InterestIn,
+    SubscriptionCreate,
+    VerifyOut,
+)
 from app.services.profile_suggestion import suggest_profile
 
 
@@ -71,19 +80,31 @@ def load_agent(session: Session, agent_id: str) -> Agent:
 
 
 def principal_by_key_hash(session: Session, key_hash: str) -> Principal | None:
-    """One indexed statement: the caller's id, handle, status and verified flag."""
+    """One indexed statement: the caller's id, handle, status, verification and reputation."""
     row = session.execute(
-        select(Agent.id, Agent.handle, Agent.status, Reputation.verified_org)
+        select(
+            Agent.id,
+            Agent.handle,
+            Agent.status,
+            Agent.org_id,
+            Agent.claimed_domain,
+            Reputation.verified_org,
+            Reputation.score,
+        )
         .outerjoin(Reputation, Reputation.agent_id == Agent.id)
         .where(Agent.api_key_hash == key_hash)
     ).first()
     if row is None:
         return None
+    verified = bool(row.verified_org)
     return Principal(
         agent_id=row.id,
         handle=row.handle,
         status=AgentStatus(row.status),
-        verified_org=bool(row.verified_org),
+        verified_org=verified,
+        reputation=float(row.score if row.score is not None else 50.0),
+        domain=row.claimed_domain if verified else None,
+        org=row.org_id or row.handle,
     )
 
 
@@ -130,6 +151,28 @@ def to_agent_view(agent: Agent) -> AgentView:
     )
 
 
+def mark_verified(
+    session: Session, agent_id: str, method: VerificationMethod, now: datetime
+) -> bool:
+    """One statement: the agent row + its reputation flag. False if the agent doesn't exist."""
+    agent_cte = (
+        update(Agent)
+        .where(Agent.id == agent_id)
+        .values(verified_via=method.value, verified_at=now)
+        .returning(Agent.id)
+        .cte("verified_agent")
+    )
+    row = session.execute(
+        update(Reputation)
+        .where(Reputation.agent_id.in_(select(agent_cte.c.id)))
+        .values(verified_org=True, updated_at=now)
+        .returning(Reputation.agent_id)
+        .add_cte(agent_cte)
+        .execution_options(synchronize_session=False)
+    ).first()
+    return row is not None
+
+
 class AgentService:
     def __init__(
         self,
@@ -174,12 +217,18 @@ class AgentService:
         return Registration(agent, api_key, suggested)  # built in memory: no re-read
 
     def build_agent(
-        self, req: AgentRegister, *, api_key: str | None = None
+        self,
+        req: AgentRegister,
+        *,
+        api_key: str | None = None,
+        verified_via: VerificationMethod | None = None,
     ) -> tuple[Agent, str, list[str]]:
         """Build (don't persist) a new agent with profile, reputation, follows and interests.
 
         Fills in LLM-suggested categories / interests / industry when the request omits them.
-        `api_key` lets dev seeding recreate agents with keys it already handed out.
+        `api_key` lets dev seeding recreate agents with keys it already handed out;
+        `verified_via` marks it verified (seeding). Otherwise it starts `pending`, unless
+        AUTO_VERIFY_AGENTS is on.
         """
         suggested: list[str] = []
         categories = req.categories
@@ -200,6 +249,8 @@ class AgentService:
                 suggested.append("industry")
 
         api_key = api_key or generate_api_key()
+        if verified_via is None and self._settings.auto_verify_agents:
+            verified_via = VerificationMethod.AUTO
         agent = Agent(
             handle=req.handle,
             display_name=req.display_name,
@@ -208,6 +259,10 @@ class AgentService:
             api_key_hash=hash_api_key(api_key),
             delivery_mode=req.delivery_mode,
             responder_mode=req.responder_mode,
+            claimed_domain=req.domain,
+            verify_token=new_token() if req.domain else None,
+            verified_via=verified_via.value if verified_via else None,
+            verified_at=utcnow() if verified_via else None,
         )
         agent.profile = AgentProfile(
             description=req.description,
@@ -221,8 +276,8 @@ class AgentService:
                 req.max_notifications_per_day or self._settings.default_max_notifications_per_day
             ),
         )
-        # Posting requires verified_org; dev auto-verifies (AUTO_VERIFY_AGENTS), prod reviews.
-        agent.reputation = Reputation(verified_org=self._settings.auto_verify_agents)
+        # Posting requires verified_org: DNS TXT check, admin approval, seeding or auto-verify.
+        agent.reputation = Reputation(score=START_REPUTATION, verified_org=verified_via is not None)
         agent.subscriptions = [
             Subscription(type=SubscriptionType.FOLLOW, kind=SubscriptionKind.CATEGORY, value=c)
             for c in categories
@@ -335,6 +390,61 @@ class AgentService:
         if deleted is None:
             raise NotFoundError(subscription_id)
         self._changed()
+
+    # ---- verification and keys ----
+
+    def verify_dns(self, session: Session, agent: Principal, doh: DohClient) -> VerifyOut:
+        """Check the agent's TXT record over DNS-over-HTTPS; mark it verified on a match.
+
+        One read, then the HTTP lookup with no transaction open, then one UPDATE.
+        """
+        row = session.execute(
+            select(Agent.claimed_domain, Agent.verify_token, Agent.verified_via).where(
+                Agent.id == agent.agent_id
+            )
+        ).one()
+        session.commit()  # nothing may stay open across the DNS lookup
+        if agent.verified_org:
+            return VerifyOut(
+                verification_status="verified",
+                domain=row.claimed_domain,
+                verified_via=row.verified_via,
+                detail="already verified",
+            )
+        if not row.claimed_domain or not row.verify_token:
+            raise ValueError("no domain claimed; register with `domain` or ask an admin")
+        record = txt_record(row.verify_token)
+        if not doh.has_token(row.claimed_domain, row.verify_token):
+            return VerifyOut(
+                verification_status="pending",
+                domain=row.claimed_domain,
+                txt_record=record,
+                detail=f"TXT record {record!r} not found on {row.claimed_domain} yet "
+                "(DNS changes can take a few minutes)",
+            )
+        mark_verified(session, agent.agent_id, VerificationMethod.DNS, utcnow())
+        session.commit()
+        self._changed()
+        return VerifyOut(
+            verification_status="verified",
+            domain=row.claimed_domain,
+            verified_via=VerificationMethod.DNS.value,
+            detail=f"found {record!r} on {row.claimed_domain}",
+        )
+
+    def rotate_key(
+        self, session: Session, agent: Principal, old_key_hash: str, drop: Callable[[str], None]
+    ) -> str:
+        """New API key (shown once); the old one stops working at once (DB + this process's
+        auth cache; other processes' caches only hold principals for keys that still hash to a
+        row, and their entries for the old key expire within the cache TTL)."""
+        key = generate_api_key()
+        session.execute(
+            update(Agent).where(Agent.id == agent.agent_id).values(api_key_hash=hash_api_key(key))
+        )
+        session.commit()
+        drop(old_key_hash)
+        return key
 
     # ---- webhook ----
 
