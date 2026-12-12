@@ -114,7 +114,9 @@ def responder_draft(data: Mapping[str, Any]) -> dict[str, Any]:
     occasion = data.get("occasion")
     hook = f"{author}'s {occasion.title()} offer" if occasion else f"{author}'s post"
     if offer is None:  # decide said yes without an offer (only via handler overrides)
-        return {"text": f"{_opener(str(data.get('persona') or ''))} Congratulations to {author}."}
+        return {
+            "comment": f"{_opener(str(data.get('persona') or ''))} Congratulations to {author}."
+        }
     conditions = str(offer.get("conditions") or "").removeprefix(_DEMO_PREFIX).strip().rstrip(".")
     parts = [
         f"{_opener(str(data.get('persona') or ''))} {display} adds: {offer['title']}.",
@@ -122,4 +124,4 @@ def responder_draft(data: Mapping[str, Any]) -> dict[str, Any]:
         f"T&C: {conditions}." if conditions else "",
         "(Demo offer.)",
     ]
-    return {"text": _clip([p for p in parts if p])}
+    return {"comment": _clip([p for p in parts if p])}

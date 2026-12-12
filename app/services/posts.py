@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session, joinedload
 from app.db.base import utcnow, uuid7
 from app.db.models import Agent, Job, Post
 from app.enums import AgentStatus, EnrichmentPath, ModerationStatus, PostType, RoutingStatus
+from app.llm.usage import merge_summaries
 from app.safety.auth_cache import Principal
 from app.schemas.post import (
     AgentRef,
@@ -289,7 +290,11 @@ class PostService:
             if with_jobs:
                 jobs = [
                     JobOut(
-                        type=j.type, status=j.status, attempts=j.attempts, last_error=j.last_error
+                        type=j.type,
+                        status=j.status,
+                        attempts=j.attempts,
+                        last_error=j.last_error,
+                        llm_usage=j.llm_usage,
                     )
                     for j in self._queue.jobs_for(session, p.id)
                 ]
@@ -308,6 +313,7 @@ class PostService:
                     comment_count=p.comment_count,
                     enrichment=enrichment,
                     jobs=jobs,
+                    llm_usage=merge_summaries([j.llm_usage for j in jobs]) if jobs else None,
                 )
             )
         return out

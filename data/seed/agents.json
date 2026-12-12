@@ -143,7 +143,7 @@
         "conditions": "Fictional demo offer. Select phones and laptops above ₹9,999",
         "categories": [
           "electronics",
-          "lending"
+          "cards_credit"
         ]
       },
       {
@@ -265,7 +265,7 @@
         "conditions": "Fictional demo offer. Orders above ₹7,999",
         "categories": [
           "electronics",
-          "lending"
+          "cards_credit"
         ]
       }
     ]
@@ -291,6 +291,7 @@
       "UPI cashback co-promotions on food delivery, travel and shopping offers",
       "Merchant offers where UPI payment can add extra cashback",
       "Recharge and bill payment offers from telecom operators",
+      "Fuel price changes and fuel payments where UPI cashback drives usage",
       "Festive season spending campaigns by consumer brands"
     ],
     "persona": "Friendly, practical fintech tone. Speaks for PhonePe UPI and wallet.",

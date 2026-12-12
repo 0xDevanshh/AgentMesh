@@ -240,7 +240,13 @@ def add_festive_category(
 # ---------- categories + summary ----------
 
 
-def detect_categories(text: str, author_categories: tuple[str, ...]) -> list[CategoryScore]:
+def detect_categories(
+    text: str, author_categories: tuple[str, ...], author_name: str | None = None
+) -> list[CategoryScore]:
+    if author_name:
+        # The author's own brand says nothing about the post ("HDFC Bank" -> banking,
+        # "Bajaj Finance" -> lending); only the rest of the text should pick categories.
+        text = re.sub(re.escape(author_name), " ", text, flags=re.IGNORECASE)
     scored = score_categories(text)[:MAX_CATEGORIES]
     cats = [CategoryScore(name=c, confidence=0.9 if hits >= 2 else 0.7) for c, hits in scored]
     if not cats and author_categories:
@@ -261,7 +267,7 @@ def rules_enrich(inp: EnrichmentInput) -> LLMEnrichment:
     intent = detect_intent(inp.text, inp.post_type)
     valid_from, valid_to = detect_validity(inp.text, inp.now)
     return LLMEnrichment(
-        categories=detect_categories(inp.text, inp.author_categories),
+        categories=detect_categories(inp.text, inp.author_categories, inp.author_display_name),
         entities=detect_entities(inp.text, inp.directory),
         intent=intent,
         region=detect_region(inp.text),

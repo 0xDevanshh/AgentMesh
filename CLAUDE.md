@@ -43,20 +43,23 @@ notified unless they hold a `competitive_intel` subscription (DESIGN.md §5, har
 | Tests | pytest |
 | Embeddings | sentence-transformers `all-MiniLM-L6-v2` (384-d) behind `Embedder` interface; a deterministic `HashingEmbedder` for tests |
 | Vector search | `VectorIndex` protocol; `PgVectorIndex` (HNSW, cosine) over `agent_interests.embedding` — the database is the source of truth, no in-memory copy. Agent similarity = max over its interests, one SQL query |
-| LLM | `LLMClient` interface; providers `anthropic`, `openai`, `mock` (deterministic, no API key). Select with `LLM_PROVIDER` env var |
+| LLM | `LLMClient` interface; providers `groq` (httpx, OpenAI-compatible endpoint, no SDK) and `mock` (deterministic, no API key). Select with `LLM_PROVIDER` env var |
 | Async work | `JobQueue` protocol; Postgres `jobs` table claimed with `FOR UPDATE SKIP LOCKED` (safe with many workers); completion + follow-up job in one statement, follow-ups chained without a re-claim; asyncio worker woken on enqueue, idle backoff (1 s → 15 s) as fallback; Kafka / Redis Streams documented as the scale path |
 
 ### LLM provider notes
 - Default `LLM_PROVIDER=mock`. Everything (tests, seed, demo, eval) must run with **no API key and no network**.
-- Calls name a **tier**, never a model: `fast` (enrichment, judge, moderation, profile suggestion) and
-  `quality` (drafting comments). Anthropic: `ANTHROPIC_MODEL_FAST` (default `claude-haiku-5-5`) and
-  `ANTHROPIC_MODEL_QUALITY` (default `claude-opus-5-5`). OpenAI: `OPENAI_MODEL_FAST` / `OPENAI_MODEL_QUALITY`.
-- `anthropic` provider: official `anthropic` SDK. Use structured outputs (`client.messages.parse` / `output_config.format`) for enrichment and the judge —
-  do not use forced `tool_choice` (rejected on current models) or assistant prefill (rejected).
-  Always check `stop_reason` (handle `"refusal"`) before reading content. Use `output_config.effort="low"`
-  for classification-style calls (enrichment, judge). Let the SDK do retries (`max_retries`); don't hand-roll them.
-- `openai` provider: official `openai` SDK, model from `OPENAI_MODEL`.
-- Provider SDKs are optional extras and imported lazily inside their client module.
+- Calls name a **tier**, never a model: `fast` (enrichment, judge, moderation, engage decision,
+  profile suggestion) and `quality` (drafting comments). Groq: `GROQ_MODEL_FAST` (default
+  `openai/gpt-oss-20b`, reasoning effort low) and `GROQ_MODEL_QUALITY` (default `openai/gpt-oss-120b`,
+  reasoning effort medium).
+- `groq` provider (`app/llm/groq_client.py`): httpx against `https://api.groq.com/openai/v1/chat/completions`,
+  no SDK. Every call uses strict `json_schema` output built from the Pydantic schema by
+  `app/llm/strict_schema.py` (all properties required, `additionalProperties: false`, optional =
+  union with null). No streaming, no tools. 20 s timeout, ≤ 2 retries on 429/5xx honoring
+  `Retry-After`, semaphore of 4. Never log or echo `GROQ_API_KEY`.
+- Every LLM step has a deterministic fallback (enrichment → rules, judge → score vs midpoint,
+  responder → ack/skip); record it with `record_fallback()` so it shows in `llm_usage`.
+- Live tests are `@pytest.mark.live` and run only with `make test-live` (`RUN_LIVE=1` + key).
 
 ## Coding conventions
 
@@ -92,6 +95,7 @@ make run       # uvicorn app.main:create_app --factory --reload
 make test-fast  # pure-logic tests only, no DB (seconds)
 make test      # all tests except @slow (needs TEST_DATABASE_URL)
 make test-all  # everything incl. @slow: real MiniLM, 5,000-agent perf, seeding drift
+make test-live # 3 real Groq calls (needs GROQ_API_KEY)
 make migrate   # alembic upgrade head on DATABASE_URL
 make reset-db  # DEV only: drop + recreate schema, migrate (asks for confirmation)
 make seed      # load seed agents/profiles (idempotent)
@@ -125,7 +129,7 @@ make lint      # ruff + mypy
 │   ├── db/                     # SQLAlchemy base, session, ORM models, repositories
 │   ├── schemas/                # Pydantic request/response + domain DTOs
 │   ├── api/                    # FastAPI routers (agents, posts, comments, inbox, feedback, admin)
-│   ├── llm/                    # LLMClient protocol + anthropic / openai / mock + prompts
+│   ├── llm/                    # LLMClient protocol + groq / mock, strict schemas, usage metering
 │   ├── embeddings/             # Embedder protocol + sentence-transformers / hashing
 │   ├── vector/                 # VectorIndex protocol + PgVectorIndex (pgvector)
 │   ├── routing/                # the 4-stage funnel: enrichment, candidates, scoring, decision, pipeline

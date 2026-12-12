@@ -35,3 +35,8 @@ def test_invented_amount_is_rejected() -> None:
 
 def test_number_free_comment_is_grounded() -> None:
     assert ungrounded("Great offer, Swiggy! Pay with PhonePe UPI.", CATALOG) == []
+
+
+def test_narrow_no_break_spaces_from_real_models_are_normalized() -> None:
+    # gpt-oss writes "₹\u202f50" and "10\u202f%"; they must match the catalog's "₹50" / "10%".
+    assert figures("Get ₹\u202f50 back and 10\u202f% off") == {"₹50", "10%"}

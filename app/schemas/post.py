@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
@@ -93,6 +94,7 @@ class JobOut(BaseModel):
     status: JobStatus
     attempts: int
     last_error: str | None
+    llm_usage: dict[str, Any] | None = None
 
 
 class PostOut(BaseModel):
@@ -109,6 +111,11 @@ class PostOut(BaseModel):
     comment_count: int = 0
     enrichment: EnrichmentOut | None = None
     jobs: list[JobOut] | None = Field(default=None, description="Only on GET /v1/posts/{id}")
+    llm_usage: dict[str, Any] | None = Field(
+        default=None,
+        description="Only on GET /v1/posts/{id}: LLM calls, tokens and estimated cost summed "
+        "over the post's jobs (enrich, route, respond)",
+    )
 
 
 class PostAccepted(BaseModel):

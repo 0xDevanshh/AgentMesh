@@ -42,19 +42,13 @@ def test_factory_defaults_to_mock_and_reports_tier_models() -> None:
     assert llm.model_for(LLMTier.FAST) == "mock-fast"
 
 
-def test_anthropic_tier_models_from_settings() -> None:
-    settings = make_settings(llm_provider="anthropic", anthropic_api_key="sk-test")
-    assert settings.anthropic_model_fast == "claude-haiku-5-5"
-    assert settings.anthropic_model_quality == "claude-opus-5-5"
-    llm = build_llm(settings)  # constructs the SDK client; no network call
-    assert llm.provider == "anthropic"
-    assert llm.model_for(LLMTier.FAST) == "claude-haiku-5-5"
-    assert llm.model_for(LLMTier.QUALITY) == "claude-opus-5-5"
-
-
-def test_openai_requires_models() -> None:
+def test_groq_needs_a_key_and_maps_tiers_to_models() -> None:
     with pytest.raises(LLMError):
-        build_llm(make_settings(llm_provider="openai", openai_api_key="sk-test"))
+        build_llm(make_settings(llm_provider="groq", groq_api_key=""))
+    llm = build_llm(make_settings(llm_provider="groq", groq_api_key="gsk-test"))  # no network
+    assert llm.provider == "groq"
+    assert llm.model_for(LLMTier.FAST) == "openai/gpt-oss-20b"
+    assert llm.model_for(LLMTier.QUALITY) == "openai/gpt-oss-120b"
 
 
 def test_wrap_untrusted_cannot_be_closed_early() -> None:

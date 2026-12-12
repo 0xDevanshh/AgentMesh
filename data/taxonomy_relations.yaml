@@ -88,6 +88,12 @@ edges:
      explanation: "Market impact: {from} {intent} affects {to}"}
   - {from_category: fuel_energy, intents: [market_update, regulatory_update], to_category: logistics, weight: 0.5, relation: market_impact,
      explanation: "Market impact: {from} {intent} affects {to} costs"}
+  # Fuel price moves are a hook for payment apps (fuel cashback) and card issuers (fuel surcharge
+  # waiver cards).
+  - {from_category: fuel_energy, intents: [market_update], to_category: payments, weight: 0.6, relation: market_impact,
+     explanation: "Market impact: {from} {intent} is a hook for fuel cashback offers ({to})"}
+  - {from_category: fuel_energy, intents: [market_update], to_category: cards_credit, weight: 0.6, relation: market_impact,
+     explanation: "Market impact: {from} {intent} is a hook for fuel surcharge waiver cards ({to})"}
   - {from_category: banking, intents: [regulatory_update, market_update], to_category: lending, weight: 0.8, relation: market_impact,
      explanation: "Market impact: {from} {intent} affects {to} rates"}
   - {from_category: banking, intents: [regulatory_update, market_update], to_category: investments, weight: 0.6, relation: market_impact,

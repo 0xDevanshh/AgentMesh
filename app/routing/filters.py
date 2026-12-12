@@ -89,6 +89,18 @@ def are_competitors(a: AgentView, b: AgentView) -> bool:
     return _names_match(a.competitors, b.names()) or _names_match(b.competitors, a.names())
 
 
+# The competitor rule protects commercial posts (offers, launches, announcements, partnership
+# requests). Market / regulatory updates, outages and hiring are public industry news: they reach
+# competitors like anyone else. Unknown intent: the rule applies (the conservative side).
+COMPETITOR_RULE_INTENTS = frozenset(
+    {"offer_discount", "product_launch", "announcement", "partnership_request"}
+)
+
+
+def competitor_rule_applies(post: PostView) -> bool:
+    return post.intent is None or post.intent in COMPETITOR_RULE_INTENTS
+
+
 def competitive_intel_opt_in(candidate: AgentView, author: AgentView, post: PostView) -> bool:
     ci = SubscriptionType.COMPETITIVE_INTEL
     if candidate.has(ci, SubscriptionKind.ANY, "*"):
@@ -143,7 +155,11 @@ def _checks(
         yield _fail("expired", "post validity window has ended")
     if post.regions and candidate.regions and not _regions_overlap(post.regions, candidate.regions):
         yield _fail("region_mismatch", "no overlap between post and recipient regions")
-    if are_competitors(author, candidate) and not competitive_intel_opt_in(candidate, author, post):
+    if (
+        competitor_rule_applies(post)
+        and are_competitors(author, candidate)
+        and not competitive_intel_opt_in(candidate, author, post)
+    ):
         yield _fail(
             "competitor_of_author",
             f"competitor of @{author.handle}; no competitive_intel subscription",

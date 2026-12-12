@@ -32,7 +32,9 @@ CATEGORIES: tuple[Category, ...] = (
         "cards_credit",
         "Cards & credit",
         "Credit/debit cards, card offers, rewards, EMI on cards, BNPL.",
-        ("credit card", "debit card", "card", "cards", "emi", "rewards", "bnpl", "pay later"),
+        # No "emi" here: EMI / no-cost EMI is financing (lending). A post about card EMIs still
+        # gets cards_credit from "card" / "credit card".
+        ("credit card", "debit card", "card", "cards", "rewards", "bnpl", "pay later"),
     ),
     Category(
         "banking",
@@ -44,7 +46,17 @@ CATEGORIES: tuple[Category, ...] = (
         "lending",
         "Lending",
         "Personal, home, vehicle, gold and business loans; credit lines.",
-        ("loan", "lending", "credit line", "interest rate", "repo rate", "financing", "finance"),
+        (
+            "loan",
+            "lending",
+            "credit line",
+            "interest rate",
+            "repo rate",
+            "financing",
+            "finance",
+            "emi",
+            "no-cost emi",
+        ),
     ),
     Category(
         "insurance",

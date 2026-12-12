@@ -134,6 +134,7 @@ class ExternalAgent:
             occasion=enrichment.get("occasion"),
             reason=payload["reason"],
             angle=payload.get("suggested_angle"),
+            related_categories=tuple(enrichment.get("related_categories") or ()),
         )
 
     def handle(self, responder: Responder, payload: dict[str, Any]) -> Handled:

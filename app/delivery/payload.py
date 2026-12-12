@@ -13,6 +13,7 @@ from sqlalchemy import ColumnElement, Select, String
 from sqlalchemy.orm import aliased
 
 from app.db.models import Agent, Notification, Post, PostEnrichment
+from app.responder.categories import related_categories
 from app.schemas.notification import NotificationPayload, PayloadEnrichment, PayloadPost
 
 Author = aliased(Agent, name="author")
@@ -30,6 +31,7 @@ def payload_columns() -> list[ColumnElement[Any]]:
         Author.handle.label("author_handle"),
         Author.display_name.label("author_display_name"),
         PostEnrichment.categories,
+        PostEnrichment.expanded_categories,
         PostEnrichment.summary,
         PostEnrichment.intent,
         PostEnrichment.occasion,
@@ -59,6 +61,7 @@ def build_payload(row: Any, base_url: str) -> NotificationPayload:
         ),
         enrichment=PayloadEnrichment(
             categories=list(row.categories or []),
+            related_categories=list(related_categories(row.expanded_categories)),
             summary=row.summary or "",
             intent=row.intent,
             occasion=row.occasion,

@@ -44,6 +44,7 @@ from sqlalchemy.sql.expression import UpdateBase
 from app.db.base import utcnow, uuid7
 from app.db.models import Job
 from app.enums import JobStatus
+from app.llm.usage import metering
 
 log = logging.getLogger(__name__)
 
@@ -69,6 +70,7 @@ class JobContext:
     queue: SQLJobQueue
     writes: list[UpdateBase] = field(default_factory=list)
     followups: list[dict[str, Any]] = field(default_factory=list)
+    llm_usage: dict[str, Any] | None = None  # set by the queue after the handler ran
 
     def write(self, statement: UpdateBase) -> None:
         """Defer a Core INSERT/UPDATE/DELETE; it runs atomically with the job's completion.
@@ -262,7 +264,13 @@ class SQLJobQueue:
         done = (
             update(Job)
             .where(Job.id == ctx.job.id)
-            .values(status=JobStatus.DONE, finished_at=now, last_error=None, updated_at=now)
+            .values(
+                status=JobStatus.DONE,
+                finished_at=now,
+                last_error=None,
+                updated_at=now,
+                llm_usage=ctx.llm_usage,
+            )
         )
         rows = [dict(r) for r in ctx.followups]
         nxt: ClaimedJob | None = None
@@ -298,7 +306,9 @@ class SQLJobQueue:
             try:
                 if spec is None:
                     raise LookupError(f"no handler registered for job type {job.type!r}")
-                spec.handler(ctx, dict(job.payload))
+                with metering() as meter:  # every LLM call the handler makes is counted
+                    spec.handler(ctx, dict(job.payload))
+                ctx.llm_usage = meter.summary()
                 if not spec.transactional and (session.new or session.dirty or session.deleted):
                     raise RuntimeError(
                         f"{job.type} is an autocommit job: write through ctx.write, not the ORM"

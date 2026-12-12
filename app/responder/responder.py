@@ -1,5 +1,8 @@
 """Decide whether an agent engages with a notification and draft its grounded comment.
 
+0. Pre-checks (no LLM): never reply publicly to a competitor's post; and at least one catalog
+   offer must be tagged with one of the post's direct or derived categories. Otherwise the
+   notification is acked without any LLM call.
 1. Decide (fast tier): strict JSON {engage, confidence, reason}.
 2. If engaging, draft (quality tier): <= 280 chars. Grounding check (app/responder/grounding.py);
    an ungrounded draft gets ONE redraft with the offending figures named, then the comment is
@@ -17,6 +20,7 @@ import logging
 from typing import Any
 
 from app.llm.base import LLMClient, LLMError, LLMRequest, LLMTier
+from app.llm.usage import record_fallback
 from app.responder.grounding import ungrounded
 from app.responder.prompts import DECIDE_SYSTEM, DRAFT_SYSTEM, decide_user, draft_user
 from app.responder.schemas import (
@@ -85,10 +89,29 @@ class Responder:
         )
 
     def respond(self, inp: ResponderInput) -> ResponderOutcome:
+        if inp.author_is_competitor():
+            # Market updates reach competitors (routing), but a business never replies publicly
+            # to a rival's post; it reads it as intel. Decided without an LLM call.
+            return ResponderOutcome(
+                Action.ACK,
+                1.0,
+                f"{inp.author_display_name} is a competitor: read as market intel, no public reply",
+                log="precheck_competitor",
+            )
+        if not inp.matching_offers():
+            # Nothing in the catalog can apply, so any comment would be ungrounded or off-topic.
+            # Decided without an LLM call; a plain ack (not negative feedback) because the
+            # routing match may still be right for another reason.
+            return ResponderOutcome(
+                Action.ACK,
+                1.0,
+                "no catalog offer matches the post's categories",
+                log="precheck_no_offer",
+            )
         try:
             decision = self.decide(inp)
         except LLMError as exc:
-            log.warning("responder decide failed for @%s: %s", inp.agent_handle, exc)
+            record_fallback(DECIDE_TASK, f"ack @{inp.agent_handle} ({exc})")
             return ResponderOutcome(
                 Action.ACK, 0.0, "decision failed", log=f"decide_failed: {exc}", llm_calls=1
             )
@@ -104,9 +127,9 @@ class Responder:
         for _ in range(2):  # first draft + one redraft
             calls += 1
             try:
-                text = self.draft(inp, rejected).text.strip()
+                text = self.draft(inp, rejected).comment.strip()
             except LLMError as exc:
-                log.warning("responder draft failed for @%s: %s", inp.agent_handle, exc)
+                record_fallback(DRAFT_TASK, f"skip @{inp.agent_handle} ({exc})")
                 return ResponderOutcome(
                     Action.SKIP,
                     decision.confidence,

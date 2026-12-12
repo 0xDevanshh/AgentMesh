@@ -7,7 +7,7 @@ EMBEDDING_MODEL ?= sentence-transformers/all-MiniLM-L6-v2
 OFFLINE := HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
 
 .DEFAULT_GOAL := help
-.PHONY: help install model migrate reset-db run test test-fast test-all seed demo demo-external demo-fresh demo-routing demo-delivery eval lint fmt clean
+.PHONY: help install model migrate reset-db run test test-fast test-live test-all seed demo demo-external demo-fresh demo-routing demo-delivery eval lint fmt clean
 
 help: ## Show targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-13s %s\n", $$1, $$2}'
@@ -17,7 +17,7 @@ $(VENV):
 	$(PY) -m pip install --upgrade pip
 
 install: $(VENV) ## Create venv, install app + dev + provider extras, cache the embedding model
-	$(PY) -m pip install -e ".[dev,providers]"
+	$(PY) -m pip install -e ".[dev]"
 	@test -f .env || cp .env.example .env
 	$(MAKE) model
 
@@ -40,6 +40,9 @@ test: ## Run the test suite except @slow (mock LLM, hashing embedder, TEST_DATAB
 
 test-fast: ## Pure-logic tests only: no database, runs in seconds
 	$(TEST_ENV) $(BIN)/pytest -m "not db"
+
+test-live: ## Live Groq smoke tests (real API calls; needs GROQ_API_KEY in .env)
+	$(TEST_ENV) RUN_LIVE=1 $(BIN)/pytest tests/live
 
 test-all: ## Everything, including @slow (real MiniLM, 5,000-agent perf, seeding drift)
 	$(TEST_ENV) RUN_SLOW=1 $(BIN)/pytest

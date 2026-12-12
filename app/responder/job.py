@@ -36,7 +36,9 @@ from app.enums import (
     NotificationStatus,
     ResponderMode,
 )
+from app.llm.usage import run_in_context
 from app.responder import RESPOND_HOSTED
+from app.responder.categories import related_categories
 from app.responder.responder import Responder
 from app.responder.schemas import Action, Offer, ResponderInput, ResponderOutcome
 from app.services.comment_writes import NewComment, comment_write
@@ -79,6 +81,7 @@ class HostedResponder:
                 Author.handle.label("author_handle"),
                 Author.display_name.label("author_display_name"),
                 PostEnrichment.categories,
+                PostEnrichment.expanded_categories,
                 PostEnrichment.summary,
                 PostEnrichment.intent,
                 PostEnrichment.occasion,
@@ -119,6 +122,7 @@ class HostedResponder:
             occasion=r.occasion,
             reason=r.reason,
             angle=r.angle,
+            related_categories=related_categories(r.expanded_categories),
         )
 
     def respond(self, ctx: JobContext, payload: dict[str, Any]) -> None:
@@ -128,7 +132,8 @@ class HostedResponder:
             return
         inputs = [self._input(r) for r in rows]
         with ThreadPoolExecutor(max_workers=min(self._concurrency, len(rows))) as pool:
-            outcomes = list(pool.map(self._responder.respond, inputs))
+            # Each task runs in a copy of this context, so the job's LLM usage meter sees its calls.
+            outcomes = list(pool.map(run_in_context(self._responder.respond), inputs))
         for r, o in zip(rows, outcomes, strict=True):
             log.info(
                 "respond_hosted post=%s @%s -> %s (%.2f)%s",

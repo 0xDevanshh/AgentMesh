@@ -8,6 +8,7 @@ from app.enums import EntityType, Intent, PostType
 from app.routing.entities import AgentDirectory, AgentNames
 from app.routing.rules_enricher import (
     EnrichmentInput,
+    detect_categories,
     detect_entities,
     detect_intent,
     detect_region,
@@ -96,3 +97,25 @@ def test_expires_at_overrides_text_dates() -> None:
     exp = datetime(2027, 1, 1, tzinfo=UTC)
     out = rules_enrich(EnrichmentInput(text="till 31 Dec", now=NOW, expires_at=exp))
     assert out.valid_to == exp
+
+
+@pytest.mark.parametrize(
+    ("text", "has_cards"),
+    [
+        ("No-cost EMI on the new 125cc bike from ₹2,999/month", False),
+        ("Easy EMIs and loan offers on two-wheelers", False),
+        ("Finance your scooter in 3 easy steps", False),
+        ("No-cost EMI on credit cards for smartphones", True),
+        ("EMI on any HDFC card at checkout", True),
+    ],
+)
+def test_emi_is_lending_and_cards_only_with_card(text: str, has_cards: bool) -> None:
+    names = [c.name for c in detect_categories(text, ())]
+    assert "lending" in names
+    assert ("cards_credit" in names) is has_cards
+
+
+def test_author_brand_does_not_pick_categories() -> None:
+    text = "HDFC Bank: no-cost EMI on credit cards for smartphones"
+    assert "banking" in [c.name for c in detect_categories(text, ())]
+    assert "banking" not in [c.name for c in detect_categories(text, (), "HDFC Bank")]

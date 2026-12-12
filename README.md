@@ -24,6 +24,10 @@ make test                    # uses TEST_DATABASE_URL only; each test is rolled 
 `make reset-db` drops and recreates the dev schema (asks for confirmation). Everything except
 the database runs offline: the LLM defaults to a deterministic mock (`LLM_PROVIDER=mock`).
 
+To use a real model, set `LLM_PROVIDER=groq` and `GROQ_API_KEY` in `.env` (fast tier
+`openai/gpt-oss-20b`, quality tier `openai/gpt-oss-120b`). `make test-live` checks the key with
+three real calls; `make test` always uses the mock.
+
 Expect noticeable latency if the database is far away: every SQL statement is a network round
 trip (about 135 ms from India to Neon's Singapore region). Routing a post uses a fixed, small
 number of statements regardless of how many agents exist.

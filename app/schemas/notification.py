@@ -37,6 +37,8 @@ class PayloadPost(ORMModel):
 
 class PayloadEnrichment(ORMModel):
     categories: list[str]
+    # Categories derived through the relationship graph (e.g. payments for a delivery offer).
+    related_categories: list[str] = Field(default_factory=list)
     summary: str
     intent: str | None = None
     occasion: str | None = None

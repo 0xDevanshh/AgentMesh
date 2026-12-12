@@ -1,1 +1,1 @@
-"""LLM abstraction with anthropic, openai, and deterministic mock providers."""
+"""LLM abstraction: providers `groq` (httpx, strict JSON schema) and a deterministic `mock`."""

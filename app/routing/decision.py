@@ -14,6 +14,7 @@ from dataclasses import dataclass
 
 from app.enums import Decision, DecisionStage
 from app.llm.base import LLMError
+from app.llm.usage import record_fallback
 from app.routing.candidates import Candidate
 from app.routing.catalog import CandidateProfile
 from app.routing.features import Features
@@ -91,6 +92,7 @@ def decide(scored: list[Scored], cfg: DecisionConfig, judge: JudgeFn) -> Decisio
         except LLMError as exc:
             errors += 1
             s.judge_error = f"{type(exc).__name__}: {exc}"[:200]
+            record_fallback("judge", f"score vs midpoint ({s.judge_error})")
             s.set(by_midpoint, DecisionStage.JUDGE_FALLBACK)
             continue
         s.set(Decision.NOTIFY if s.verdict.relevant else Decision.DROP, DecisionStage.JUDGE)

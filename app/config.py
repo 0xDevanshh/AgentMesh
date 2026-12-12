@@ -9,7 +9,7 @@ from typing import Literal
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-LLMProvider = Literal["mock", "anthropic", "openai"]
+LLMProvider = Literal["mock", "groq"]
 EmbedderName = Literal["sentence_transformers", "hashing"]
 _ROOT = Path(__file__).resolve().parents[1]
 
@@ -35,13 +35,25 @@ class Settings(BaseSettings):
 
     # LLM
     llm_provider: LLMProvider = "mock"
-    anthropic_api_key: str | None = None
-    anthropic_model_fast: str = "claude-haiku-5-5"
-    anthropic_model_quality: str = "claude-opus-5-5"
-    openai_api_key: str | None = None
-    openai_model_fast: str | None = None
-    openai_model_quality: str | None = None
-    llm_timeout_seconds: float = 30.0
+    # Groq (OpenAI-compatible chat completions over httpx). SecretStr: never in reprs or logs.
+    groq_api_key: SecretStr | None = None
+    groq_base_url: str = "https://api.groq.com/openai/v1"
+    groq_model_fast: str = "openai/gpt-oss-20b"  # enrichment, judge, moderation, decide, profile
+    groq_model_quality: str = "openai/gpt-oss-120b"  # comment drafting
+    # gpt-oss are reasoning models; empty = don't send `reasoning_effort`.
+    groq_reasoning_effort_fast: str = "low"
+    groq_reasoning_effort_quality: str = "medium"
+    # Reasoning tokens count as completion tokens: never cap a call below this.
+    groq_min_completion_tokens: int = Field(default=2048, ge=256)
+    # USD per 1M tokens (input, output), for the per-post cost ESTIMATE only. Defaults from
+    # third-party reports of Groq's Dec 2026 price change; check groq.com/pricing.
+    groq_price_fast_in: float = 0.17
+    groq_price_fast_out: float = 0.36
+    groq_price_quality_in: float = 0.33
+    groq_price_quality_out: float = 0.71
+    llm_timeout_seconds: float = Field(default=20.0, gt=0)
+    llm_max_retries: int = Field(default=2, ge=0)  # 429 / 5xx, honoring Retry-After
+    llm_max_concurrency: int = Field(default=4, ge=1)  # in-flight calls per process
 
     # Embeddings / vectors
     embedder: EmbedderName = "sentence_transformers"

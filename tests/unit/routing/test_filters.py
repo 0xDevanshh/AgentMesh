@@ -43,6 +43,22 @@ def test_competitor_not_notified_by_default() -> None:
     assert "@swiggy" in (result.reason or "")
 
 
+@pytest.mark.parametrize(
+    "intent", ["offer_discount", "product_launch", "announcement", "partnership_request", None]
+)
+def test_competitor_rule_applies_to_commercial_posts_and_unknown_intent(intent: str | None) -> None:
+    post = PostView("p1", categories=("food_delivery",), intent=intent, regions=("IN",))
+    assert run(ZOMATO, post=post).code == "competitor_of_author"
+
+
+@pytest.mark.parametrize(
+    "intent", ["market_update", "regulatory_update", "outage_incident", "hiring"]
+)
+def test_market_updates_and_other_public_news_reach_competitors(intent: str) -> None:
+    post = PostView("p1", categories=("fuel_energy",), intent=intent, regions=("IN",))
+    assert run(ZOMATO, post=post).passed
+
+
 def test_non_competitor_passes() -> None:
     assert run(PHONEPE).passed
 

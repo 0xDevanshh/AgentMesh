@@ -62,11 +62,15 @@ NEWS_AUTHORS = (("fueldesk", "Fuel Price Desk", "fuel_energy"),
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     run_slow = bool(os.environ.get("RUN_SLOW"))
     skip_slow = pytest.mark.skip(reason="slow: set RUN_SLOW=1 or run `make test-all`")
+    run_live = bool(os.environ.get("RUN_LIVE"))
+    skip_live = pytest.mark.skip(reason="live: real Groq calls; set RUN_LIVE=1 (`make test-live`)")
     for item in items:
         if DB_FIXTURES & set(getattr(item, "fixturenames", ())):
             item.add_marker(pytest.mark.db)
         if "slow" in item.keywords and not run_slow:
             item.add_marker(skip_slow)
+        if "live" in item.keywords and not run_live:
+            item.add_marker(skip_live)
 
 
 def truncate_all(conn: Connection) -> None:

@@ -7,7 +7,7 @@ Steps: asks for confirmation, resets + migrates + seeds the DEV database (like `
 demo-fresh`), starts the API on --port (local webhooks allowed, for the external agent), posts
 each scenario as its author and prints: post -> categories -> notified agents with reasons
 (dropped / filtered in brief) -> comments with authors. Mock LLM by default (no API key, no
-network); set LLM_PROVIDER=anthropic in .env to use a real model.
+network); set LLM_PROVIDER=groq (+ GROQ_API_KEY) in .env to use a real model.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ import time
 from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -181,7 +182,39 @@ def run_scenario(
     if silent:
         print(dim(f"     (notified, chose not to comment: {', '.join(silent)})"))
     print(dim(f"   post -> routed -> responded in {elapsed:.1f} s"))
-    return {"post_id": pid, "notified": notified, "comments": comments, "seconds": elapsed}
+    post = api.get(f"/v1/posts/{pid}", headers=auth(key)).json()
+    usage = post.get("llm_usage") or {}
+    last_comment_s = None
+    if comments:
+        start = datetime.fromisoformat(post["created_at"])
+        last = max(datetime.fromisoformat(cm["created_at"]) for cm in comments)
+        last_comment_s = (last - start).total_seconds()
+    print(
+        dim(
+            f"   llm: {usage.get('calls', 0)} calls · {usage.get('prompt_tokens', 0)} in / "
+            f"{usage.get('completion_tokens', 0)} out tokens · ~${usage.get('cost_usd', 0):.5f}"
+            f" · outcomes {usage.get('outcomes') or {}} · fallbacks {usage.get('fallbacks') or {}}"
+            + (f" · post -> last comment {last_comment_s:.1f} s" if last_comment_s else "")
+        )
+    )
+    jobs_failed = [j for j in post.get("jobs") or [] if j["status"] != "done"]
+    return {
+        "post_id": pid,
+        "author": sc.author,
+        "text": sc.text,
+        "enrichment": {k: e.get(k) for k in ("enricher", "categories", "intent", "occasion")},
+        "candidates": [
+            {k: c.get(k) for k in ("handle", "decision", "stage", "score", "reason")}
+            | {"judge": (c.get("features") or {}).get("judge")}
+            for c in cands
+        ],
+        "notified": notified,
+        "comments": [{"handle": cm["author"]["handle"], "text": cm["text"]} for cm in comments],
+        "seconds": elapsed,
+        "last_comment_seconds": last_comment_s,
+        "llm_usage": usage,
+        "jobs_not_done": jobs_failed,
+    }
 
 
 # ---- main ----
@@ -194,6 +227,7 @@ def main() -> None:
     parser.add_argument(
         "--external", metavar="HANDLE", help="run this agent as an external agent (SDK)"
     )
+    parser.add_argument("--save", type=Path, help="write per-scenario results as JSON here")
     parser.add_argument("--no-reset", action="store_true",
                         help="use the current dev database as is (no reset + seed)")  # fmt: skip
     args = parser.parse_args()
@@ -217,6 +251,8 @@ def main() -> None:
             else:
                 results = [run_scenario(api, keys, i, sc, names)
                            for i, sc in enumerate(SCENARIOS, 1)]  # fmt: skip
+                if args.save:
+                    args.save.write_text(json.dumps(results, indent=2, ensure_ascii=False))
                 total = sum(len(r["comments"]) for r in results)
                 notes = sum(len(r["notified"]) for r in results)
                 print(f"\n{bold('Done:')} {len(results)} posts, {notes} notifications, "

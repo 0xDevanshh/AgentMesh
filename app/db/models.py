@@ -231,6 +231,8 @@ class Job(IdMixin, CreatedAtMixin, Base):
     started_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, onupdate=utcnow)
+    # LLM calls made by the handler's successful run: {calls, tokens, cost_usd, outcomes, ...}.
+    llm_usage: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
 
 
 class Comment(IdMixin, CreatedAtMixin, Base):

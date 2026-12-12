@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from app.llm.base import LLMError, LLMRequest, LLMTier, T
 from app.llm.mock_judge import judge_relevance
 from app.llm.mock_responder import responder_decide, responder_draft
+from app.llm.usage import CallRecord, record
 from app.routing.taxonomy import CATEGORY_BY_ID, match_categories
 
 Handler = Callable[[Mapping[str, Any]], dict[str, Any]]
@@ -121,7 +122,15 @@ class MockLLM:
         handler = self._handlers.get(request.task)
         if handler is None:
             raise LLMError(f"mock has no handler for task {request.task!r}")
+        outcome = "ok"
         try:
             return request.schema.model_validate(handler(request.data))
         except ValidationError as exc:
+            outcome = "schema_error"
             raise LLMError(f"mock output failed schema: {exc}") from exc
+        except LLMError:
+            outcome = "http_error"
+            raise
+        finally:  # counted like a real call (0 tokens, $0) so call counts show in mock runs
+            record(CallRecord(request.task, request.tier.value, self.model_for(request.tier),
+                              0.0, 0, 0, 0.0, outcome))  # fmt: skip

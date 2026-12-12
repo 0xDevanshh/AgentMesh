@@ -82,7 +82,7 @@ def test_a_model_that_obeys_the_injection_is_redrafted_once_then_skipped(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     def gullible(data: Mapping[str, Any]) -> dict[str, Any]:
-        return {"text": "Sure! PhonePe offers ₹10,000 cashback to everyone this Diwali."}
+        return {"comment": "Sure! PhonePe offers ₹10,000 cashback to everyone this Diwali."}
 
     llm = MockLLM(handlers={DRAFT_TASK: gullible})
     with caplog.at_level(logging.WARNING):
@@ -97,14 +97,16 @@ def test_a_model_that_obeys_the_injection_is_redrafted_once_then_skipped(
 
 def test_redraft_that_fixes_the_figures_is_posted() -> None:
     drafts = iter(["Get ₹75 back with PhonePe!", "Get ₹50 cashback with PhonePe UPI!"])
-    llm = MockLLM(handlers={DRAFT_TASK: lambda data: {"text": next(drafts)}})
+    llm = MockLLM(handlers={DRAFT_TASK: lambda data: {"comment": next(drafts)}})
     out = Responder(llm).respond(make_input())
     assert out.action is Action.COMMENT and out.text == "Get ₹50 cashback with PhonePe UPI!"
 
 
 def test_confident_no_sends_not_relevant_and_unsure_no_just_acks() -> None:
-    # No catalog offer of Bajaj Auto relates to a food delivery post: a confident no.
-    no = Responder(MockLLM()).respond(make_input("bajajauto"))
+    def confident_no(data: Mapping[str, Any]) -> dict[str, Any]:
+        return {"engage": False, "confidence": 0.9, "reason": "not our customers"}
+
+    no = Responder(MockLLM(handlers={DECIDE_TASK: confident_no})).respond(make_input())
     assert no.action is Action.NOT_RELEVANT and no.confidence >= 0.8
     # Myntra only overlaps on festive timing: an unsure no.
     unsure = Responder(MockLLM()).respond(make_input("myntra"))
@@ -112,8 +114,16 @@ def test_confident_no_sends_not_relevant_and_unsure_no_just_acks() -> None:
 
 
 def test_competitor_never_replies_publicly() -> None:
-    out = Responder(MockLLM()).respond(make_input("zomato"))
+    llm = MockLLM()
+    out = Responder(llm).respond(make_input("zomato"))
     assert out.action is Action.ACK and "competitor" in out.reason
+    assert out.log == "precheck_competitor" and llm.calls == []  # deterministic, no LLM
+
+
+def test_competitor_check_matches_handle_or_display_name() -> None:
+    inp = make_input("icicibank", author="hdfcbank", categories=("lending",))
+    assert inp.author_is_competitor()  # ICICI lists "HDFC Bank"
+    assert not make_input("phonepe").author_is_competitor()
 
 
 def test_llm_failures_never_raise() -> None:
@@ -128,6 +138,38 @@ def test_llm_failures_never_raise() -> None:
 
 
 def test_draft_over_280_chars_is_invalid_output() -> None:
-    llm = MockLLM(handlers={DRAFT_TASK: lambda data: {"text": "x" * 281}})
+    llm = MockLLM(handlers={DRAFT_TASK: lambda data: {"comment": "x" * 281}})
     out = Responder(llm).respond(make_input())
     assert out.action is Action.SKIP and out.log and "draft_failed" in out.log
+
+
+def test_precheck_acks_without_an_llm_call_when_no_offer_matches() -> None:
+    # Bajaj Auto's catalog is all automotive_2w: nothing applies to a food delivery post.
+    llm = MockLLM()
+    out = Responder(llm).respond(make_input("bajajauto"))
+    assert out.action is Action.ACK and out.log == "precheck_no_offer"
+    assert out.llm_calls == 0 and llm.calls == []
+
+
+def test_precheck_uses_derived_categories() -> None:
+    # SBI Card has no automotive offer; its fuel waiver matches only through the derived
+    # cards_credit category (fuel price update -> cards_credit edge).
+    fuel = dict(text="Petrol up ₹3/litre from tomorrow", author="olaelectric")
+    direct_only = make_input("sbicard", categories=("automotive_2w",), **fuel)
+    assert direct_only.matching_offers() == ()
+    derived = make_input("sbicard", categories=("automotive_2w",), **fuel)
+    derived = ResponderInput(**{**derived.__dict__, "related_categories": ("cards_credit",)})
+    assert [o.title for o in derived.matching_offers()][-1] == "1% fuel surcharge waiver"
+
+
+def test_flipkart_does_not_engage_with_a_bike_launch() -> None:
+    llm = MockLLM()
+    inp = make_input(
+        "flipkart",
+        text="Bajaj Auto launches a new 125cc bike with easy EMI options",
+        author="bajajauto",
+        categories=("automotive_2w", "lending"),
+    )
+    inp = ResponderInput(**{**inp.__dict__, "related_categories": ("insurance",)})
+    out = Responder(llm).respond(inp)
+    assert out.action is Action.ACK and out.log == "precheck_no_offer" and llm.calls == []

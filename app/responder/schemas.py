@@ -20,7 +20,7 @@ class EngageDecision(LLMOutput):
 
 
 class DraftComment(LLMOutput):
-    text: str = Field(min_length=1, max_length=COMMENT_MAX_CHARS)
+    comment: str = Field(min_length=1, max_length=COMMENT_MAX_CHARS)
 
 
 @dataclass(frozen=True)
@@ -64,7 +64,20 @@ class ResponderInput:
     occasion: str | None
     reason: str
     angle: str | None
+    # Categories the routing graph derived from the direct ones (e.g. payments for a delivery
+    # offer). Direct + related decide whether any catalog offer can apply at all.
+    related_categories: tuple[str, ...] = ()
     extra: dict[str, Any] = field(default_factory=dict)
+
+    def author_is_competitor(self) -> bool:
+        """The agent's profile names the post's author as a competitor (handle or name)."""
+        names = {c.strip().lower().lstrip("@") for c in self.competitors}
+        return bool(names & {self.author_handle.lower(), self.author_display_name.lower()})
+
+    def matching_offers(self) -> tuple[Offer, ...]:
+        """Catalog offers tagged with at least one of the post's direct or derived categories."""
+        post = set(self.categories) | set(self.related_categories)
+        return tuple(o for o in self.offers if post.intersection(o.categories))
 
 
 class Action(StrEnum):

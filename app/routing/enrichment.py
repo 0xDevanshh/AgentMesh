@@ -17,6 +17,7 @@ from app.embeddings.base import Embedder, Vector
 from app.enums import EnrichmentPath, EntityType
 from app.llm.base import LLMClient, LLMError, LLMRefusal, LLMRequest, LLMTier
 from app.llm.prompts import ENRICHMENT_SYSTEM, enrichment_user
+from app.llm.usage import record_fallback
 from app.routing.entities import normalize_name
 from app.routing.rules_enricher import (
     FESTIVE_CATEGORY,
@@ -176,6 +177,7 @@ class Enricher:
         if data is None:
             data = sanitize(rules_enrich(inp), inp, strict=False)
             path, model = EnrichmentPath.RULES_FALLBACK, None
+            record_fallback("enrich_post", f"rules enricher ({reason})")
         vector = self._embedder.embed([f"{inp.text}\n{data.summary}"])[0]
         return EnrichmentOutcome(
             data=data,
