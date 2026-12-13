@@ -10,10 +10,10 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.container import Container
-from app.db.models import Notification
+from app.db.models import Notification, PostEnrichment
 from tests.helpers import auth
 
 pytestmark = pytest.mark.integration
@@ -219,6 +219,27 @@ def test_routing_trace_is_author_or_admin_only(
     assert client.get(url, headers=auth(seeded["swiggy"])).status_code == 200
     assert client.get("/v1/posts/00000000-0000-7000-8000-000000000000/routing",
                       headers=auth(seeded["swiggy"])).status_code == 404  # fmt: skip
+
+
+def test_routing_trace_between_enrichment_and_routing_is_empty_not_an_error(
+    client: TestClient, seeded: dict[str, str], drain: Drain, container: Container
+) -> None:
+    # Enrichment is stored before routing writes expanded_categories; the UI polls the trace
+    # in that window. Simulate it by clearing the field on an enriched post.
+    pid = client.post("/v1/posts", json={"text": DIWALI}, headers=auth(seeded["swiggy"])).json()[
+        "post_id"
+    ]
+    drain()
+    with container.session_factory() as s:
+        s.execute(
+            update(PostEnrichment)
+            .where(PostEnrichment.post_id == pid)
+            .values(expanded_categories=None)
+        )
+        s.commit()
+    r = client.get(f"/v1/posts/{pid}/routing", headers=auth(seeded["swiggy"]))
+    assert r.status_code == 200
+    assert r.json()["categories"] == []
 
 
 def test_rerouting_is_a_no_op(

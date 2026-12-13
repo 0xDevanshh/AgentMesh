@@ -45,10 +45,13 @@ def routing_trace(
     ]
     candidates.sort(key=lambda c: (c.decision is Decision.FILTERED, -(c.score or 0.0), c.handle))
     e = post.enrichment
+    # Enrichment is written before routing, and expanded_categories only by routing: a trace
+    # requested in between (the UI polls) must show an empty list, not fail.
+    expanded = (e.expanded_categories if e else None) or []
     return RoutingTraceOut(
         post_id=post.id,
         routing_status=post.routing_status,
-        categories=[ExpandedCategoryOut(**c) for c in (e.expanded_categories if e else [])],
+        categories=[ExpandedCategoryOut(**c) for c in expanded],
         metrics=post.routing_metrics,
         candidates=candidates,
     )
