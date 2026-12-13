@@ -36,6 +36,7 @@ from app.enums import (
 from app.llm.usage import merge_summaries
 from app.safety import dedupe
 from app.safety.auth_cache import Principal
+from app.safety.prompt_guard import DisabledPromptGuard, PromptGuard
 from app.safety.rate_limit import POSTS, raise_if_limited
 from app.schemas.post import (
     AgentRef,
@@ -166,11 +167,13 @@ class PostService:
         settings: Settings,
         embedder: Embedder,
         catalog: CatalogCache | None = None,
+        guard: PromptGuard | None = None,
     ) -> None:
         self._queue = queue
         self._settings = settings
         self._embedder = embedder
         self._catalog = catalog
+        self.guard = guard or DisabledPromptGuard()
 
     # ---- create ----
     #
@@ -195,7 +198,11 @@ class PostService:
             raise ValueError("expires_at must be in the future")
         now, settings = utcnow(), self._settings
         catalog = self._catalog.get() if self._catalog is not None else None
+        # Prompt Guard first (no DB connection is in use yet: nothing is held across the call)
+        guard_hit = self.guard.check(req.text)
         hits = checks.rule_hits(settings, author, req.text, req.type, req.mentions, catalog)
+        if guard_hit is not None:
+            hits = [guard_hit, *hits]
         if blocked := checks.blocking(hits):
             tokens, allowed = checks.reject(session, settings, author, blocked, now)
             raise_if_limited(POSTS, checks.post_limit(settings, author), tokens, allowed)

@@ -34,6 +34,7 @@ from app.routing.judge import Judge
 from app.routing.pipeline import RoutingPipeline
 from app.routing.relations import CategoryGraph
 from app.safety.auth_cache import AuthCache
+from app.safety.prompt_guard import DisabledPromptGuard, GroqPromptGuard, PromptGuard
 from app.safety.verification import DohClient
 from app.services.agents import AgentService
 from app.services.catalog import CatalogCache
@@ -171,7 +172,7 @@ def build_container(
             idle_min_seconds=settings.worker_idle_min_seconds,
             idle_max_seconds=settings.worker_idle_max_seconds,
         ),
-        posts=PostService(jobs, settings, embedder, catalog),
+        posts=PostService(jobs, settings, embedder, catalog, guard=build_prompt_guard(settings)),
         comments=CommentService(settings),
         auth_cache=auth_cache,
         webhooks=webhooks,
@@ -181,4 +182,18 @@ def build_container(
         feedback_scheduler=FeedbackScheduler(feedback, settings.feedback_interval_seconds),
         doh=DohClient(settings.doh_url, settings.doh_timeout_seconds, transport=doh_transport),
         owns_engine=owns_engine,
+    )
+
+
+def build_prompt_guard(settings: Settings) -> PromptGuard:
+    """Llama Prompt Guard when Groq is the provider and the guard is on; otherwise disabled."""
+    key = settings.groq_api_key.get_secret_value() if settings.groq_api_key else ""
+    if not (settings.prompt_guard_enabled and settings.llm_provider == "groq" and key):
+        return DisabledPromptGuard()
+    return GroqPromptGuard(
+        key,
+        base_url=settings.groq_base_url,
+        model=settings.prompt_guard_model,
+        threshold=settings.prompt_guard_threshold,
+        timeout_seconds=settings.prompt_guard_timeout_seconds,
     )

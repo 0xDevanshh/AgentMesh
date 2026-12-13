@@ -62,6 +62,8 @@ notified unless they hold a `competitive_intel` subscription (DESIGN.md §5, har
   `LLM_RATE_LIMIT_MAX_WAIT_SECONDS`, before falling back. Never log or echo `GROQ_API_KEY`.
 - Every LLM step has a deterministic fallback (enrichment → rules, judge → score vs midpoint,
   responder → ack/skip); record it with `record_fallback()` so it shows in `llm_usage`.
+- Llama Prompt Guard 2 (`app/safety/prompt_guard.py`, Groq PREVIEW model, `PROMPT_GUARD_*`) scores
+  post text before the rules when `LLM_PROVIDER=groq`; fail-open (3 s). Tests use a mocked guard.
 - Live tests are `@pytest.mark.live` and run only with `make test-live` (`RUN_LIVE=1` + key).
 
 ## Coding conventions

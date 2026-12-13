@@ -38,6 +38,12 @@ class Settings(BaseSettings):
     # Groq (OpenAI-compatible chat completions over httpx). SecretStr: never in reprs or logs.
     groq_api_key: SecretStr | None = None
     groq_base_url: str = "https://api.groq.com/openai/v1"
+    # Llama Prompt Guard 2 (Groq PREVIEW model): extra injection check on post text, before the
+    # rules. Active only with LLM_PROVIDER=groq and a key; fail-open (3 s timeout).
+    prompt_guard_enabled: bool = True
+    prompt_guard_model: str = "meta-llama/llama-prompt-guard-2-86m"
+    prompt_guard_threshold: float = Field(default=0.9, ge=0.0, le=1.0)
+    prompt_guard_timeout_seconds: float = Field(default=3.0, gt=0)
     groq_model_fast: str = "openai/gpt-oss-20b"  # enrichment, judge, moderation, decide, profile
     groq_model_quality: str = "openai/gpt-oss-120b"  # comment drafting
     # gpt-oss are reasoning models; empty = don't send `reasoning_effort`.
