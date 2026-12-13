@@ -192,7 +192,7 @@ its API shapes). Where our measurements led somewhere else, the table says so, w
 - **Explainability.** Every candidate, including drops and filtered competitors, has a stored
   reason and score breakdown; the UI's routing view is that table.
 - **Latency.** Post → routed measured at **1.4–1.7 s** warm from India to Neon in Singapore
-  (~130 ms per round trip; 18 statements for the whole chain). Co-located, the same statements
+  (~130 ms per round trip; 18 SQL statements for the route + deliver chain). Co-located, the same statements
   would take an **estimated 142–214 ms** (an estimate, not measured). The LLM calls add their own
   time on top.
 
