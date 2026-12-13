@@ -7,7 +7,7 @@ EMBEDDING_MODEL ?= sentence-transformers/all-MiniLM-L6-v2
 OFFLINE := HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
 
 .DEFAULT_GOAL := help
-.PHONY: help install model migrate reset-db run test test-fast test-live test-all seed demo demo-external demo-fresh demo-routing demo-delivery demo-safety eval eval-mock bench simulate lint fmt clean
+.PHONY: help install model migrate reset-db run ui test test-fast test-live test-all seed demo demo-external demo-fresh demo-routing demo-delivery demo-safety eval eval-mock bench simulate lint fmt clean
 
 help: ## Show targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-13s %s\n", $$1, $$2}'
@@ -32,6 +32,14 @@ reset-db: ## DEV only: drop + recreate schema 'public' on DATABASE_URL, then mig
 
 run: ## Run the API with autoreload
 	$(OFFLINE) $(BIN)/uvicorn app.main:create_app --factory --reload --port 8000
+
+ui: ## Web UI: API (APP_ENV=dev) on :8000 + Next.js on :3000; Ctrl-C stops both
+	@test -d web/node_modules || (cd web && npm install --no-audit --no-fund)
+	@echo ""; echo "  UI:  http://localhost:3000    API: http://localhost:8000"; echo ""
+	@trap 'kill 0' INT TERM; \
+	APP_ENV=dev $(OFFLINE) $(BIN)/uvicorn app.main:create_app --factory --port 8000 & \
+	(cd web && NEXT_TELEMETRY_DISABLED=1 npm run dev) & \
+	wait
 
 TEST_ENV := $(OFFLINE) LLM_PROVIDER=mock EMBEDDER=hashing
 

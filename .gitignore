@@ -1,20 +1,36 @@
+# --- Secrets (never commit) ---------------------------------------------------
+.env
+.env.*
+!.env.example
+!**/.env.example
+data/seed/dev_keys.json
+.claude/settings.local.json
+
+# --- Python --------------------------------------------------------------------
 .venv/
 __pycache__/
 *.pyc
+*.egg-info/
+dist/
+build/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
 .coverage
 htmlcov/
-.env
-*.egg-info/
-dist/
-build/
-data/seed/dev_keys.json
-.demo_server.log
-.claude/settings.local.json
-.DS_Store
+
+# --- Web UI (web/, Next.js) ----------------------------------------------------
+web/node_modules/
+web/.next/
+web/out/
+web/next-env.d.ts
+*.tsbuildinfo
+npm-debug.log*
+.npm/
+
+# --- Local runs and logs -------------------------------------------------------
 *.log
+.demo_server.log
 .sim_cache/
 
 # eval outputs (local only: Groq cache, results, benchmark, warm priors, mock runs)
@@ -27,3 +43,9 @@ eval/bench_results.json
 eval/warm_priors.json
 eval/results_before.json
 eval/results_heldout*.json
+
+# --- Editors and OS ------------------------------------------------------------
+.DS_Store
+.idea/
+.vscode/
+*.swp

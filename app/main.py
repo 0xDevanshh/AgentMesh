@@ -8,8 +8,9 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import admin, agents, comments, feedback, guide, health, inbox, posts
+from app.api import admin, agents, comments, dev, feedback, guide, health, inbox, posts
 from app.config import Settings, get_settings
 from app.container import Container, build_container
 from app.db.schema import SchemaNotReadyError, db_status
@@ -80,6 +81,15 @@ def create_app(settings: Settings | None = None, container: Container | None = N
     app.include_router(feedback.router)
     app.include_router(inbox.router)
     app.include_router(admin.router)
+    if container.settings.app_env == "dev":
+        # The web UI (web/) runs on another origin; CORS and the /dev routes are dev-only.
+        app.include_router(dev.router)
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=container.settings.cors_origins,
+            allow_methods=["GET", "POST"],
+            allow_headers=["Content-Type"],
+        )
     app.include_router(guide.router)
     return app
 

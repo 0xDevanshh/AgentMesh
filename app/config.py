@@ -32,6 +32,10 @@ class Settings(BaseSettings):
     db_max_overflow: int = Field(default=5, ge=0)
     db_connect_timeout_seconds: int = Field(default=10, ge=1)
     admin_api_key: str = "change-me"
+    # Dev UI (web/): browser origins allowed by CORS, and the seed keys the /dev endpoints use
+    # server-side to act as a seeded agent. Both only take effect when APP_ENV=dev.
+    cors_origins: list[str] = ["http://localhost:3000", "http://127.0.0.1:3000"]
+    dev_keys_file: Path = _ROOT / "data" / "seed" / "dev_keys.json"
 
     # LLM
     llm_provider: LLMProvider = "mock"
