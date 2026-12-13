@@ -11,6 +11,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from eval import heldout
 from eval.metrics import Tally, best_threshold, percentile, tally
 from eval.throughput import colocated_lines
 from eval.versions import (
@@ -376,7 +377,9 @@ def write_report(res: dict[str, Any], here: Path, *, mock: bool) -> str:
     bench = json.loads(bench_path.read_text()) if bench_path.exists() else None
     before_path = here / "results_before.json"
     before = json.loads(before_path.read_text()) if before_path.exists() and not mock else None
-    path.write_text(render(res, m, bench, notes, before))
+    md = render(res, m, bench, notes, before)
+    held = heldout.extract(path.read_text()) if path.exists() else None
+    path.write_text(heldout.splice(md, held) if held else md)
     rows = [f"{s['name'][:44]:<44} P {s['precision']:.1%}  R {s['recall']:.1%}  "
             f"F1 {s['f1']:.3f}  spam {s['spam_rate']:.1%}  {s['notifications_per_post']:.2f}/post"
             for s in m["strategies"].values()]  # fmt: skip

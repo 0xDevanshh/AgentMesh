@@ -35,6 +35,7 @@ from app.routing.features import ColdStartSignals
 from app.routing.judge import Judge
 from app.routing.relations import CategoryGraph
 from app.routing.rules_enricher import EnrichmentInput
+from eval import heldout
 from eval.core import EVAL_NOW, Evaluator, load_dataset, no_judge, notified, outcome_row, timed
 from eval.judge_cache import PairCachedJudge
 from eval.llm_cache import CachingLLM, EvalAbort
@@ -144,7 +145,14 @@ def main() -> None:
         help="write results from the cache only (no Groq calls); posts whose judge verdicts "
         "are not cached yet are marked pending for strategy 5",
     )
+    ap.add_argument(
+        "--heldout",
+        action="store_true",
+        help="run on eval/heldout.jsonl (cold only) and write its own section of RESULTS.md",
+    )
     args = ap.parse_args()
+    if args.heldout:
+        args.no_warm = True
     env = Settings()
     if not args.mock and (env.groq_api_key is None or not env.groq_api_key.get_secret_value()):
         raise SystemExit(
@@ -174,8 +182,11 @@ def main() -> None:
     if warm:
         signals, offsets, edge_mult, note = warm_inputs(warm_path, settings)
         s5w, world_w = RoutingEngine(judge, signals, cfg), world.with_offsets(offsets)
-    posts = load_dataset(HERE / "dataset.jsonl", world.handles)[: args.limit or None]
-    v1 = {p.id: dict(p.labels) for p in load_dataset(HERE / "dataset_v1.jsonl", world.handles)}
+    data = "heldout.jsonl" if args.heldout else "dataset.jsonl"
+    posts = load_dataset(HERE / data, world.handles)[: args.limit or None]
+    # the held-out set has one label version (v2 policy): it stands in for v1 too
+    v1_path = HERE / (data if args.heldout else "dataset_v1.jsonl")
+    v1 = {p.id: dict(p.labels) for p in load_dataset(v1_path, world.handles)}
     plan(ev, enricher, caching, posts, world, settings, warm)
 
     rows: list[dict[str, Any]] = []
@@ -231,7 +242,16 @@ def main() -> None:
         "ledger": caching.ledger_dicts(),
     }  # fmt: skip
     name = "results.json" if not args.mock else "results_mock.json"
+    if args.heldout:
+        name = "results_heldout.json" if not args.mock else "results_heldout_mock.json"
     (HERE / name).write_text(json.dumps(out, indent=1, ensure_ascii=False, default=str) + "\n")
+    if args.heldout:
+        if args.mock:
+            print(f"-> {HERE / name} (mock: RESULTS.md not touched)")
+            return
+        block = heldout.result_block(out, heldout.main_metrics(HERE))
+        print(f"held-out section written -> {heldout.write(HERE, block)}")
+        return
     print(write_report(out, HERE, mock=args.mock))
 
 
