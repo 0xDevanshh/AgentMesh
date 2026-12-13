@@ -45,7 +45,13 @@ from app.delivery.circuit_breaker import (
 from app.delivery.payload import build_payload, payload_columns, with_payload_joins
 from app.delivery.retry import RetryPolicy, parse_retry_after
 from app.delivery.webhook import Outgoing, SendResult, WebhookClient
-from app.enums import AgentStatus, DeliveryStatus, NotificationKind, NotificationStatus
+from app.enums import (
+    AgentStatus,
+    DeliveryMode,
+    DeliveryStatus,
+    NotificationKind,
+    NotificationStatus,
+)
 from app.responder import RESPOND_HOSTED
 from app.workers.queue import JobContext, SQLJobQueue
 
@@ -122,6 +128,7 @@ class NotificationDispatcher:
             Notification.kind == NotificationKind.POST,  # comment items are inbox-only
             Notification.status == NotificationStatus.QUEUED,
             Recipient.webhook_url.is_not(None),
+            Recipient.delivery_mode == DeliveryMode.WEBHOOK,  # stored-but-disabled hooks: inbox
             Recipient.webhook_secret.is_not(None),
             Recipient.status != AgentStatus.SUSPENDED,
         )

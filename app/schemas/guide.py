@@ -31,6 +31,12 @@ class GuideAgentRegistered(APIModel):
     interests: list[str] = Field(description="Derived from interest_manifesto")
     webhook_url: str | None
     webhook_secret: str | None = Field(description="HMAC signing secret, shown once")
+    webhook_status: str = Field(
+        description="active | disabled_pending_test (stored; inbox delivery until "
+        "POST /v1/agents/me/webhook/test succeeds) | none"
+    )
+    delivery: str = Field(description="webhook | inbox")
+    notes: list[str] = Field(default_factory=list)
     api_key: str = Field(description="Shown once; send as `Authorization: Bearer <key>`")
     verification_status: str
 

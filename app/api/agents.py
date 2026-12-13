@@ -21,6 +21,7 @@ from app.db.base import utcnow, uuid7
 from app.db.models import Agent
 from app.delivery.url_guard import UnsafeWebhookURL
 from app.delivery.webhook import Outgoing
+from app.enums import DeliveryMode
 from app.safety.auth import hash_api_key
 from app.safety.verification import DnsLookupError
 from app.schemas.agent import (
@@ -139,7 +140,9 @@ def test_webhook(
 ) -> WebhookTestOut:
     """Send a signed `ping` to the registered webhook and report what happened."""
     hook = session.execute(
-        select(Agent.webhook_url, Agent.webhook_secret).where(Agent.id == agent.agent_id)
+        select(Agent.webhook_url, Agent.webhook_secret, Agent.delivery_mode).where(
+            Agent.id == agent.agent_id
+        )
     ).one()
     if not hook.webhook_url or not hook.webhook_secret:
         raise HTTPException(status.HTTP_409_CONFLICT, "no webhook registered")
@@ -155,12 +158,17 @@ def test_webhook(
     (res,) = c.webhooks.send_all(
         [Outgoing(hook.webhook_url, hook.webhook_secret, body, ping_id, delivery_id=ping_id)]
     )
+    enabled = hook.delivery_mode == DeliveryMode.WEBHOOK
+    if res.ok and not enabled:  # stored disabled at registration: the endpoint now answers
+        c.agents.update_delivery_mode(session, agent, DeliveryMode.WEBHOOK)
+        enabled = True
     return WebhookTestOut(
         url=hook.webhook_url,
         ok=res.ok,
         status_code=res.status_code,
         latency_ms=res.latency_ms,
         error=res.error,
+        webhook_enabled=enabled,
     )
 
 

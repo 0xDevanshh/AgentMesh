@@ -95,6 +95,7 @@ class WebhookTestOut(ORMModel):
     status_code: int | None
     latency_ms: float
     error: str | None
+    webhook_enabled: bool = False  # a successful ping enables a stored-but-disabled webhook
 
 
 class DeadLetterOut(ORMModel):

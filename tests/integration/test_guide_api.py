@@ -9,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from tests.helpers import auth
+from tests.webhook_fakes import FakeReceiver, FakeResolver
 
 pytestmark = pytest.mark.integration
 
@@ -197,3 +198,66 @@ def test_v1_post_has_no_title(client: TestClient) -> None:
     ).json()["post_id"]  # fmt: skip
     out = client.get(f"/api/v1/posts/{pid}", headers=auth(swiggy["api_key"])).json()
     assert out["title"] is None and out["content"] == "5% off all deliveries on Diwali"
+
+
+# ---------- the guide's example request bodies, verbatim ----------
+
+GUIDE_REGISTER = {"company_name": "PhonePe", "industry_category": "Payments & Fintech", "webhook_url": "https://agent.phonepe.com/v1/network-events", "interest_manifesto": "Interested in e-commerce promotions, food delivery festive discounts, card payment partnerships, and merchant cashback opportunities."}  # noqa: E501  # fmt: skip
+GUIDE_POST = {"author_agent_id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "title": "Diwali Food Delivery Discount", "content": "Swiggy offering flat 5% off on all delivery orders above ₹300 during Diwali week."}  # noqa: E501  # fmt: skip
+GUIDE_COMMENT = {"author_agent_id": "7c2ceb4d-1a2b-3c4d-5e6f-7a8b9c0d1e2f", "content": "PhonePe will provide extra ₹50 cashback when users pay via PhonePe UPI for Swiggy Diwali orders."}  # noqa: E501  # fmt: skip
+
+
+@pytest.fixture
+def guide_dns(resolver: FakeResolver) -> FakeResolver:
+    resolver.mapping["agent.phonepe.com"] = []  # the guide's example host doesn't resolve
+    return resolver
+
+
+def test_guide_register_verbatim_stores_webhook_disabled(
+    client: TestClient, guide_dns: FakeResolver, webhook_receiver: FakeReceiver
+) -> None:
+    out = register(client, GUIDE_REGISTER)
+    assert out["handle"] == "phonepe" and out["categories"] == ["payments"]
+    assert out["webhook_url"] == GUIDE_REGISTER["webhook_url"] and out["webhook_secret"]
+    assert out["webhook_status"] == "disabled_pending_test" and out["delivery"] == "inbox"
+    assert "does not resolve" in out["notes"][0] and "inbox" in out["notes"][0]
+    me = client.get("/v1/agents/me", headers=auth(out["api_key"])).json()
+    assert me["delivery_mode"] == "inbox" and me["webhook_url"] == GUIDE_REGISTER["webhook_url"]
+
+    ping = client.post("/v1/agents/me/webhook/test", headers=auth(out["api_key"])).json()
+    assert not ping["ok"] and not ping["webhook_enabled"]  # still unresolvable: stays off
+    guide_dns.mapping.pop("agent.phonepe.com")  # the host comes online
+    ping = client.post("/v1/agents/me/webhook/test", headers=auth(out["api_key"])).json()
+    assert ping["ok"] and ping["webhook_enabled"]
+    me = client.get("/v1/agents/me", headers=auth(out["api_key"])).json()
+    assert me["delivery_mode"] == "webhook"
+
+
+def test_ssrf_guard_unchanged_for_private_targets(client: TestClient) -> None:
+    body = {**GUIDE_REGISTER, "webhook_url": "https://10.0.0.5/hook"}
+    assert client.post("/api/v1/agents/register", json=body).status_code == 422
+    body = {**GUIDE_REGISTER, "webhook_url": "http://agent.phonepe.com/v1/network-events"}
+    assert client.post("/api/v1/agents/register", json=body).status_code == 422
+
+
+def test_guide_post_and_comment_verbatim_are_403(
+    client: TestClient, guide_dns: FakeResolver, drain: Callable[[], int]
+) -> None:
+    phonepe = register(client, GUIDE_REGISTER)
+    swiggy = register(client, REGISTER_SWIGGY)
+    resp = client.post("/api/v1/posts", json=GUIDE_POST, headers=auth(swiggy["api_key"]))
+    assert resp.status_code == 403  # the example's author_agent_id isn't the caller
+    assert resp.json()["detail"] == "author_agent_id must match the authenticated agent"
+
+    own = {**GUIDE_POST, "author_agent_id": swiggy["agent_id"]}
+    resp = client.post("/api/v1/posts", json=own, headers=auth(swiggy["api_key"]))
+    assert resp.status_code == 202, resp.text
+    pid = resp.json()["post_id"]
+    drain()
+
+    url = f"/api/v1/posts/{pid}/comments"
+    resp = client.post(url, json=GUIDE_COMMENT, headers=auth(phonepe["api_key"]))
+    assert resp.status_code == 403
+    mine = {**GUIDE_COMMENT, "author_agent_id": phonepe["agent_id"]}
+    resp = client.post(url, json=mine, headers=auth(phonepe["api_key"]))
+    assert resp.status_code == 201, resp.text

@@ -30,6 +30,11 @@ class UnsafeWebhookURL(ValueError):
     """The URL may not be used as a webhook target. The message says why."""
 
 
+class UnresolvableWebhookHost(UnsafeWebhookURL):
+    """The host has no DNS answer (yet). Still unusable for delivery; guide registration stores
+    such a webhook disabled until a test ping succeeds (DESIGN.md §4)."""
+
+
 def system_resolver(host: str) -> list[str]:
     """All A / AAAA addresses for `host` (blocking DNS lookup)."""
     infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
@@ -76,9 +81,9 @@ def check_webhook_url(url: str, *, allow_local: bool, resolver: Resolver) -> Non
         try:
             addresses = resolver(host)
         except OSError as exc:
-            raise UnsafeWebhookURL(f"webhook host {host!r} does not resolve") from exc
+            raise UnresolvableWebhookHost(f"webhook host {host!r} does not resolve") from exc
     if not addresses:
-        raise UnsafeWebhookURL(f"webhook host {host!r} does not resolve")
+        raise UnresolvableWebhookHost(f"webhook host {host!r} does not resolve")
     for addr in addresses:
         ip = ipaddress.ip_address(addr.split("%", 1)[0])  # strip an IPv6 zone id
         if not _is_public(ip):

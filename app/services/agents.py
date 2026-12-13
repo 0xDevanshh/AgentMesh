@@ -449,13 +449,23 @@ class AgentService:
 
     # ---- webhook ----
 
-    def set_webhook(self, session: Session, agent: Principal, url: str) -> str:
-        """Set URL and (re)generate the signing secret (one UPDATE). Returns the secret once."""
+    def update_delivery_mode(self, session: Session, agent: Principal, mode: DeliveryMode) -> None:
+        session.execute(update(Agent).where(Agent.id == agent.agent_id).values(delivery_mode=mode))
+        session.commit()
+        self._changed()
+
+    def set_webhook(
+        self, session: Session, agent: Principal, url: str, *, enabled: bool = True
+    ) -> str:
+        """Set URL and (re)generate the signing secret (one UPDATE). Returns the secret once.
+
+        `enabled=False` stores it but keeps inbox delivery until a test ping succeeds."""
         secret = generate_webhook_secret()
+        mode = DeliveryMode.WEBHOOK if enabled else DeliveryMode.INBOX
         session.execute(
             update(Agent)
             .where(Agent.id == agent.agent_id)
-            .values(webhook_url=url, webhook_secret=secret, delivery_mode=DeliveryMode.WEBHOOK)
+            .values(webhook_url=url, webhook_secret=secret, delivery_mode=mode)
         )
         session.commit()
         self._changed()

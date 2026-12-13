@@ -12,7 +12,7 @@ from pydantic import ValidationError
 from app.api import comments as comments_api
 from app.api import posts as posts_api
 from app.api.deps import ContainerDep, CurrentPrincipal, ReadSessionDep, ViewerDep
-from app.delivery.url_guard import UnsafeWebhookURL
+from app.delivery.url_guard import UnresolvableWebhookHost, UnsafeWebhookURL
 from app.enums import AgentStatus, SubscriptionKind
 from app.safety.auth_cache import Principal
 from app.schemas.agent import AgentDetail, AgentRegister
@@ -61,9 +61,18 @@ def register(
     via the LLM suggestion path; industry_category -> taxonomy categories (or LLM-suggested when
     it maps to none); webhook_url -> webhook delivery with a generated signing secret."""
     url = str(body.webhook_url) if body.webhook_url else None
+    enabled, notes = url is not None, []
     if url:
         try:
             c.webhooks.check_url(url)  # SSRF guard before anything is created
+        except UnresolvableWebhookHost as exc:
+            # Store it, but never push to it until a signed test ping succeeds (the guard runs
+            # again then, and before every delivery). Private / non-https targets still 422.
+            enabled = False
+            notes.append(
+                f"{exc}: webhook stored but disabled; notifications go to your inbox "
+                "(GET /v1/agents/me/inbox) until POST /v1/agents/me/webhook/test succeeds"
+            )
         except UnsafeWebhookURL as exc:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
     reg = _register(session, c, body)
@@ -71,7 +80,7 @@ def register(
     secret = None
     if url:
         principal = Principal(agent.id, agent.handle, AgentStatus(agent.status), verified_org=False)
-        secret = c.agents.set_webhook(session, principal, url)
+        secret = c.agents.set_webhook(session, principal, url, enabled=enabled)
     detail = AgentDetail.model_validate(agent)
     return GuideAgentRegistered(
         agent_id=agent.id,
@@ -82,6 +91,9 @@ def register(
         interests=[i.text for i in detail.interests],
         webhook_url=url,
         webhook_secret=secret,
+        webhook_status="none" if not url else "active" if enabled else "disabled_pending_test",
+        delivery="webhook" if enabled else "inbox",
+        notes=notes,
         api_key=reg.api_key,
         verification_status=detail.verification_status,
     )
