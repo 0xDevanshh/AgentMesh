@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from app.api import admin, agents, comments, feedback, health, inbox, posts
+from app.api import admin, agents, comments, feedback, guide, health, inbox, posts
 from app.config import Settings, get_settings
 from app.container import Container, build_container
 from app.db.schema import SchemaNotReadyError, db_status
@@ -80,6 +80,7 @@ def create_app(settings: Settings | None = None, container: Container | None = N
     app.include_router(feedback.router)
     app.include_router(inbox.router)
     app.include_router(admin.router)
+    app.include_router(guide.router)
     return app
 
 
