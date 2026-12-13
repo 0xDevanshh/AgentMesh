@@ -1,6 +1,8 @@
-"""Response shapes for the dev-only UI endpoints (/dev/*, APP_ENV=dev only)."""
+"""Shapes for the web UI endpoints: /dev/* (APP_ENV=dev) and /demo/* (APP_ENV=dev or demo)."""
 
 from __future__ import annotations
+
+from datetime import datetime
 
 from pydantic import Field
 
@@ -47,3 +49,36 @@ class DevMetrics(APIModel):
 
 class DevPostCreate(PostCreate):
     """Same body as POST /v1/posts; the author comes from the path, never from the browser."""
+
+
+class DemoLLMStatus(APIModel):
+    mode: str  # "llm" | "offline"
+    provider: str
+    reason: str | None = None
+    until: datetime | None = None
+
+
+class DemoPostingStatus(APIModel):
+    per_hour: int
+    per_ip_per_hour: int
+    used_last_hour: int
+
+
+class DemoStatus(APIModel):
+    """What the public UI needs to render the banner and the composer."""
+
+    app_env: str
+    llm: DemoLLMStatus
+    posting: DemoPostingStatus
+    seeded_handles: list[str]
+
+
+class DemoResetOut(APIModel):
+    seeded: int
+    cleared_tables: int
+
+
+class DemoPostCreate(PostCreate):
+    """POST /demo/posts: post as one of the seeded demo agents (never as anyone else)."""
+
+    handle: str = Field(min_length=1, max_length=40, description="A seeded demo agent's handle")

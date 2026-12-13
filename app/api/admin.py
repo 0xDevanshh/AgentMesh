@@ -4,7 +4,6 @@ audit log). `X-Admin-Actor` names the person acting (recorded in the audit log).
 
 from __future__ import annotations
 
-import hmac
 from collections.abc import Callable
 from typing import Annotated
 
@@ -25,6 +24,8 @@ from app.delivery.dead_letters import (
 from app.enums import ReportTarget
 from app.feedback.edges import EdgeConfig
 from app.feedback.metrics import graph_view, metrics
+from app.safety.admin_key import admin_key_matches, admin_key_problem
+from app.schemas.dev import DemoResetOut
 from app.schemas.feedback import GraphOut, MaintenanceOut, MetricsOut
 from app.schemas.notification import DeadLetterOut, ReplayOut
 from app.schemas.safety import (
@@ -34,18 +35,16 @@ from app.schemas.safety import (
     HeldItem,
     ReputationHistory,
 )
-from app.services import admin
-
-DEFAULT_ADMIN_KEY = "change-me"
+from app.services import admin, demo_reset
 
 
 def require_admin(
     c: ContainerDep, admin_key: Annotated[str | None, Header(alias="X-Admin-Key")] = None
 ) -> None:
-    expected = c.settings.admin_api_key
-    if expected == DEFAULT_ADMIN_KEY and c.settings.app_env != "dev":
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "ADMIN_API_KEY is not set")
-    if admin_key is None or not hmac.compare_digest(admin_key, expected):
+    problem = admin_key_problem(c.settings)
+    if problem is not None:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, problem)
+    if admin_key is None or not admin_key_matches(c.settings, admin_key):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "admin key required")
 
 
@@ -223,3 +222,15 @@ def get_audit(
         )
         for r in rows
     ]  # fmt: skip
+
+
+@router.post("/demo/reset", response_model=DemoResetOut)
+def reset_demo(c: ContainerDep, actor: AdminActor = "admin") -> DemoResetOut:
+    """Public demo: clear all posts, notifications and learning; restore the seeded agents."""
+    if c.settings.app_env not in ("dev", "demo"):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "only available with APP_ENV=demo or dev")
+    with c.session_factory() as session:
+        report = demo_reset.reset_demo(session, c.agents, actor=actor, now=utcnow())
+    c.demo_limiter.reset()
+    c.catalog.invalidate()
+    return DemoResetOut(seeded=report.seeded, cleared_tables=report.cleared_tables)

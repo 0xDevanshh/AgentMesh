@@ -1,4 +1,9 @@
-"""Select an LLMClient from LLM_PROVIDER: `groq` or `mock` (the default; tests always use it)."""
+"""Select an LLMClient from LLM_PROVIDER: `groq` or `mock` (the default; tests always use it).
+
+With APP_ENV=demo (or LLM_OFFLINE_FALLBACK=true) the client is wrapped in OfflineFallbackLLM:
+quota exhaustion or repeated failures switch to the mock until UTC midnight, and a missing key
+starts in offline mode instead of failing startup.
+"""
 
 from __future__ import annotations
 
@@ -7,9 +12,24 @@ from pydantic import SecretStr
 from app.config import Settings
 from app.llm.base import LLMClient, LLMError, LLMTier
 from app.llm.mock_client import MockLLM
+from app.llm.offline_fallback import OfflineFallbackLLM
 
 
 def build_llm(settings: Settings) -> LLMClient:
+    if settings.app_env == "demo" or settings.llm_offline_fallback:
+        try:
+            primary = _build(settings) if settings.llm_provider != "mock" else None
+        except LLMError:
+            primary = None  # e.g. no GROQ_API_KEY: run offline, don't fail startup
+        if primary is None and settings.llm_provider == "mock":
+            return MockLLM()  # mock on purpose: nothing to fall back from
+        return OfflineFallbackLLM(
+            primary, MockLLM(), failures_before_offline=settings.llm_offline_after_failures
+        )
+    return _build(settings)
+
+
+def _build(settings: Settings) -> LLMClient:
     if settings.llm_provider == "groq":
         from app.llm.groq_client import GroqLLM
 

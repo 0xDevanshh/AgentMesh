@@ -39,6 +39,7 @@ from app.safety.verification import DohClient
 from app.services.agents import AgentService
 from app.services.catalog import CatalogCache
 from app.services.comments import CommentService
+from app.services.demo_limits import DemoPostLimiter
 from app.services.posts import PostService
 from app.workers.queue import SQLJobQueue
 from app.workers.tasks import PostPipeline
@@ -69,6 +70,7 @@ class Container:
     feedback: FeedbackMaintenance
     feedback_scheduler: FeedbackScheduler
     doh: DohClient
+    demo_limiter: DemoPostLimiter  # public demo caps (/demo/posts)
     # False when the engine was injected (tests share one): the app lifespan must not dispose it.
     owns_engine: bool = True
 
@@ -181,6 +183,9 @@ def build_container(
         feedback=feedback,
         feedback_scheduler=FeedbackScheduler(feedback, settings.feedback_interval_seconds),
         doh=DohClient(settings.doh_url, settings.doh_timeout_seconds, transport=doh_transport),
+        demo_limiter=DemoPostLimiter(
+            settings.demo_posts_per_hour, settings.demo_posts_per_ip_per_hour
+        ),
         owns_engine=owns_engine,
     )
 

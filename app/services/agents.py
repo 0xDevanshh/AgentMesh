@@ -14,7 +14,7 @@ from typing import Any, cast
 from sqlalchemy import Table, delete, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, joinedload, selectinload
-from sqlalchemy.sql.expression import Executable, Update
+from sqlalchemy.sql.expression import ColumnElement, Executable, Update
 
 from app.config import Settings
 from app.db.base import Base, utcnow, uuid7
@@ -81,6 +81,15 @@ def load_agent(session: Session, agent_id: str) -> Agent:
 
 def principal_by_key_hash(session: Session, key_hash: str) -> Principal | None:
     """One indexed statement: the caller's id, handle, status, verification and reputation."""
+    return _principal_where(session, Agent.api_key_hash == key_hash)
+
+
+def principal_by_handle(session: Session, handle: str) -> Principal | None:
+    """Server-side lookup for the public demo, which posts as seeded agents without their keys."""
+    return _principal_where(session, Agent.handle == handle)
+
+
+def _principal_where(session: Session, condition: ColumnElement[bool]) -> Principal | None:
     row = session.execute(
         select(
             Agent.id,
@@ -92,7 +101,7 @@ def principal_by_key_hash(session: Session, key_hash: str) -> Principal | None:
             Reputation.score,
         )
         .outerjoin(Reputation, Reputation.agent_id == Agent.id)
-        .where(Agent.api_key_hash == key_hash)
+        .where(condition)
     ).first()
     if row is None:
         return None

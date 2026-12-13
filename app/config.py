@@ -32,10 +32,17 @@ class Settings(BaseSettings):
     db_max_overflow: int = Field(default=5, ge=0)
     db_connect_timeout_seconds: int = Field(default=10, ge=1)
     admin_api_key: str = "change-me"
-    # Dev UI (web/): browser origins allowed by CORS, and the seed keys the /dev endpoints use
-    # server-side to act as a seeded agent. Both only take effect when APP_ENV=dev.
+    # Web UI (web/): browser origins allowed by CORS (APP_ENV=dev or demo; JSON list in env).
+    # The seed keys file is used only by the dev-only /dev/act-as endpoint.
     cors_origins: list[str] = ["http://localhost:3000", "http://127.0.0.1:3000"]
     dev_keys_file: Path = _ROOT / "data" / "seed" / "dev_keys.json"
+    # Public demo (APP_ENV=demo, also on in dev): visitors post as seeded agents via /demo/posts,
+    # capped globally and per client IP (sliding hour, in memory: the demo runs one process).
+    demo_posts_per_hour: int = Field(default=20, ge=1)
+    demo_posts_per_ip_per_hour: int = Field(default=5, ge=1)
+    # Client IP for the per-IP cap: first address in this header (set by Render's proxy), else
+    # the socket peer. A spoofed header only dodges the per-IP cap; the global cap still holds.
+    demo_client_ip_header: str = "x-forwarded-for"
 
     # LLM
     llm_provider: LLMProvider = "mock"
@@ -72,6 +79,10 @@ class Settings(BaseSettings):
     groq_rpm_quality: int = Field(default=30, ge=1)
     groq_tpm_quality: int = Field(default=8000, ge=100)
     llm_rate_limit_max_wait_seconds: float = Field(default=60.0, ge=0)
+    # Offline fallback (always on with APP_ENV=demo): a daily-quota 429, or this many consecutive
+    # LLM failures, switches every LLM call to the mock provider until the next UTC midnight.
+    llm_offline_fallback: bool = False
+    llm_offline_after_failures: int = Field(default=3, ge=1)
     # Safety margin on pre-call token estimates (quality model: 429s seen at +0% in Prompt 6).
     groq_estimate_margin_fast: float = 0.0
     groq_estimate_margin_quality: float = 0.15

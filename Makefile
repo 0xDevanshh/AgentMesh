@@ -7,7 +7,7 @@ EMBEDDING_MODEL ?= sentence-transformers/all-MiniLM-L6-v2
 OFFLINE := HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
 
 .DEFAULT_GOAL := help
-.PHONY: help install model onnx-model onnx-parity migrate reset-db run ui test test-fast test-live test-all seed demo demo-external demo-fresh demo-routing demo-delivery demo-safety eval eval-mock bench simulate lint fmt clean
+.PHONY: help install model onnx-model onnx-parity migrate reset-db run ui test test-fast test-live test-all seed demo demo-external demo-fresh demo-routing demo-delivery demo-safety demo-reset-remote eval eval-mock bench simulate lint fmt clean
 
 help: ## Show targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-13s %s\n", $$1, $$2}'
@@ -92,6 +92,9 @@ bench: ## Platform throughput, no LLM: 5,000 agents, 200 posts, 1/2/4 workers (T
 
 demo-safety: ## Trust & safety timeline on the TEST database (mock LLM; empties and re-seeds it)
 	TQDM_DISABLE=1 $(OFFLINE) $(PY) -m scripts.demo_safety
+
+demo-reset-remote: ## Reset the DEPLOYED demo (needs DEMO_API_URL and DEMO_ADMIN_KEY in the env)
+	$(PY) -m scripts.demo_reset_remote
 
 simulate: ## Learning-loop simulation on the TEST database (mock LLM) -> docs/learning_curve.md
 	$(OFFLINE) $(PY) -m scripts.simulate_feedback

@@ -41,7 +41,7 @@ notified unless they hold a `competitive_intel` subscription (DESIGN.md §5, har
 | Persistence | SQLAlchemy 2.x (typed `Mapped[...]` models) + **Postgres 15+ with pgvector** (Neon in dev; psycopg 3). **No SQLite.** Schema owned by Alembic (`migrations/`, `make migrate`); no `create_all`. JSONB / TEXT[] / TIMESTAMPTZ / vector(384) |
 | Schemas | Pydantic v2 (+ `pydantic-settings` for config) |
 | Tests | pytest |
-| Embeddings | sentence-transformers `all-MiniLM-L6-v2` (384-d) behind `Embedder` interface; a deterministic `HashingEmbedder` for tests |
+| Embeddings | sentence-transformers `all-MiniLM-L6-v2` (384-d) behind `Embedder` interface; the same model as ONNX (`EMBEDDER=onnx`, no torch) for the deployed image; a deterministic `HashingEmbedder` for tests |
 | Vector search | `VectorIndex` protocol; `PgVectorIndex` (HNSW, cosine) over `agent_interests.embedding` — the database is the source of truth, no in-memory copy. Agent similarity = max over its interests, one SQL query |
 | LLM | `LLMClient` interface; providers `groq` (httpx, OpenAI-compatible endpoint, no SDK) and `mock` (deterministic, no API key). Select with `LLM_PROVIDER` env var |
 | Async work | `JobQueue` protocol; Postgres `jobs` table claimed with `FOR UPDATE SKIP LOCKED` (safe with many workers); completion + follow-up job in one statement, follow-ups chained without a re-claim; asyncio worker woken on enqueue, idle backoff (1 s → 15 s) as fallback; Kafka / Redis Streams documented as the scale path |
@@ -103,7 +103,7 @@ notified unless they hold a `competitive_intel` subscription (DESIGN.md §5, har
   `WEBHOOK_CIRCUIT_FAILURES=1000` (delivery tests drain long failure runs at once); the circuit
   breaker tests use the real 5 and move `container.dispatcher.clock`. Reputation is
   written only by the SQL function `rep_apply()` (and the triggers that call it); never UPDATE
-  `reputation.score` in app code.
+  `reputation.score` in app code (one exception: the admin demo reset, which wipes the history).
 - Seed agents are hosted: after delivery the `respond_hosted` job comments on their behalf. Routing / delivery tests that assert notification statuses use `seeded_external` (same agents, nobody answers); notification queries in tests filter `kind == "post"` (comment items share the table).
 - Routing must use a fixed number of SQL statements per post (`tests/integration/test_routing_queries.py`); never add per-candidate queries.
 - Secrets: never print, log or commit `DATABASE_URL` / `TEST_DATABASE_URL` (they're `SecretStr`; use `describe_url()` for labels).
@@ -129,6 +129,9 @@ make demo-delivery # PhonePe signed webhook + HDFC inbox (needs ALLOW_LOCAL_WEBH
 make demo      # DEV only (asks): reset + seed, start the API, 5 POST → ROUTE → RESPOND scenarios
 make demo-external # same, Diwali only, PhonePe as an external agent via agents_sim/sdk.py
 make demo-safety   # trust & safety timeline (mock LLM, TEST db: empties + re-seeds it)
+make onnx-model     # download the pinned ONNX export (EMBEDDER=onnx; used by the Docker image)
+make onnx-parity    # ONNX vs sentence-transformers: vectors + routing decisions
+make demo-reset-remote  # reset the DEPLOYED demo (DEMO_API_URL + DEMO_ADMIN_KEY in the env)
 make eval      # routing eval, Groq at temperature 0, cached in eval/cache -> eval/RESULTS.md
 make eval-mock # same pipeline with the mock LLM (no key, no network)
 make bench     # platform throughput, no LLM: 5,000 agents, 200 posts, 1/2/4 workers (TEST db)

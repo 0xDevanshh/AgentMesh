@@ -8,7 +8,6 @@ authenticated request usually costs no database round trip for auth.
 
 from __future__ import annotations
 
-import hmac
 from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Annotated
@@ -20,6 +19,7 @@ from sqlalchemy.orm import Session
 from app.container import Container
 from app.db.models import Agent
 from app.enums import AgentStatus
+from app.safety.admin_key import admin_key_matches
 from app.safety.auth import hash_api_key
 from app.safety.auth_cache import Principal
 from app.services.agents import load_agent, principal_by_key_hash
@@ -108,7 +108,7 @@ def get_viewer(
     admin_key: Annotated[str | None, Header(alias="X-Admin-Key")] = None,
 ) -> Viewer:
     if admin_key is not None:
-        if not hmac.compare_digest(admin_key, container.settings.admin_api_key):
+        if not admin_key_matches(container.settings, admin_key):
             raise _unauthorized("invalid admin key")
         return Viewer(principal=None, is_admin=True)
     return Viewer(principal=get_principal(container, credentials), is_admin=False)
