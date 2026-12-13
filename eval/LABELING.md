@@ -65,3 +65,13 @@ Deliberately **not** changed:
 - **p40** (ICICI co-marketing announcement to MakeMyTrip) and **p25/p26** (repo-rate market
   updates): not instrument offers; unchanged.
 
+
+## Held-out set (`eval/heldout.jsonl`)
+
+20 new posts (`h01`–`h20`), written after the system was frozen (tag `eval-freeze`) and labeled
+with the v2 policy above from the agents' descriptions only, before any strategy ran on them.
+They are new scenarios, not paraphrases of the 61: 11 offers, 5 announcements, 4 market updates,
+including three tricky cases (h03 a Holi sale that must not reach the food apps, h10 Ola cabs vs
+Ola Electric, h18 a home loan that must not reach the vehicle makers) and two no-target notices
+(h19, h20). Results are reported separately in `eval/RESULTS.md`; no system change follows from
+them.
