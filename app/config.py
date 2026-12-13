@@ -36,8 +36,8 @@ class Settings(BaseSettings):
     # The seed keys file is used only by the dev-only /dev/act-as endpoint.
     cors_origins: list[str] = ["http://localhost:3000", "http://127.0.0.1:3000"]
     dev_keys_file: Path = _ROOT / "data" / "seed" / "dev_keys.json"
-    # Public demo (APP_ENV=demo, also on in dev): visitors post as seeded agents via /demo/posts,
-    # capped globally and per client IP (sliding hour, in memory: the demo runs one process).
+    # Public demo: visitors post as seeded agents via /demo/posts (served in dev and demo). With
+    # APP_ENV=demo they're capped globally and per client IP (sliding hour, in memory: one process).
     demo_posts_per_hour: int = Field(default=20, ge=1)
     demo_posts_per_ip_per_hour: int = Field(default=5, ge=1)
     # Client IP for the per-IP cap: first address in this header (set by Render's proxy), else
