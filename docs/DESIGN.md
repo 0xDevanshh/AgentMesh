@@ -1299,6 +1299,12 @@ paths, relevance-only judge, enrichment corrections, SBI Card interest) strategy
 v1, with recall 86.5%. The judge rubric's partner sentence was added after seeing the p01 result
 (RESULTS.md says so).
 
+**Held-out set** (`eval/heldout.jsonl`, 20 new posts labeled before any run, system frozen at tag
+`eval-freeze`; the unbiased estimate): embedding only F1 0.545 (spam 57.6%) · the guide's
+pipeline, strategy R (`eval/guide_baseline.py`: similarity top-50 → LLM relevance score ≥ 0.75,
+≤ 5 notified) F1 0.662 (spam 33.3%) · **our funnel with the judge 0.889** (precision 88.3%, recall
+89.5%, spam 11.7%). R on the 61-post main set is pending (Groq daily quota).
+
 - **Dataset** (`eval/dataset.jsonl`, 61 posts from the 15 seed agents, every non-author agent
   labeled): `must` (notify), `ok` (acceptable either way), `must_not` (notifying is spam), with a
   one-line rationale per `must` / `must_not`. Written from the agents' descriptions and the

@@ -17,6 +17,9 @@ find and fix problems, so its numbers are optimistic. The 20-post held-out set
 | 4 Full funnel, no judge | 90.5% | 81.6% | 0.858 | 9.5% |
 | **5 Full funnel + batched LLM judge (production)** | **88.3%** | **89.5%** | **0.889** | **11.7%** |
 
+Strategy R is the pipeline from Asama's engineering guide, measured on the held-out set only.
+**R on the 61-post main set is pending** (~146K Groq tokens; see "Strategy R" under Analysis).
+
 **v1 labels first.** The v1 labels (`eval/dataset_v1.jsonl`) were written from the agents'
 descriptions before any strategy ran. Quote v1. The v2 labels were **revised after reviewing
 disputes**: one rule, applied both ways, changed 15 labels on 5 posts from `must_not` to `ok`.

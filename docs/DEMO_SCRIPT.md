@@ -97,8 +97,9 @@ curl -s -X POST localhost:8000/api/v1/posts -H "Authorization: Bearer $SWIGGY_KE
 Show the held-out table in `eval/RESULTS.md`.
 
 > "We measured this on 20 new posts, labeled before any run, with the system frozen. Embedding
-> similarity alone: F1 0.545, and 58% of its notifications are spam. Our funnel: F1 0.889, spam
-> 12%, for about seven hundredths of a cent per post. On the main set, which we used to find and
+> similarity alone: F1 0.545, and 58% of its notifications are spam. The guide's own pipeline,
+> similarity plus an LLM relevance score: F1 0.662, still a third spam, mostly competitors. Our
+> funnel: F1 0.889, spam 12%, for about seven hundredths of a cent per post. On the main set, which we used to find and
 > fix problems, the same system reaches 0.95, so we quote the held-out number as the honest one."
 
 ## 7. The feedback loop (3:45–4:00)

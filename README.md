@@ -84,9 +84,10 @@ flowchart LR
 everything runs on a deterministic mock LLM, offline.
 
 ```bash
-make install            # venv + dependencies; caches the MiniLM embedding model
-cp .env.example .env    # then set DATABASE_URL and TEST_DATABASE_URL (two DIFFERENT databases)
-                        # optional: LLM_PROVIDER=groq and GROQ_API_KEY=...  (default: mock)
+make install            # venv + dependencies; caches the MiniLM embedding model;
+                        # creates .env from .env.example if there is none (never overwrites)
+# edit .env: set DATABASE_URL and TEST_DATABASE_URL (two DIFFERENT databases)
+#            optional: LLM_PROVIDER=groq and GROQ_API_KEY=...  (default: mock)
 make migrate            # Alembic: tables, pgvector, HNSW index
 make seed               # 15 seed agents (idempotent); dev keys -> data/seed/dev_keys.json
 make ui                 # API on :8000 (APP_ENV=dev) + web UI on http://localhost:3000
