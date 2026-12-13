@@ -128,6 +128,8 @@ class Settings(BaseSettings):
     webhook_max_attempts: int = Field(default=6, ge=1)
     webhook_signature_tolerance_seconds: int = 300
     webhook_concurrency: int = Field(default=20, ge=1)  # parallel sends per delivery job
+    webhook_circuit_failures: int = Field(default=5, ge=1)  # consecutive -> circuit opens
+    webhook_circuit_open_seconds: float = Field(default=60.0, gt=0)  # then one trial request
     # DEV ONLY: lets webhooks target http://localhost / 127.0.0.1 (demo receiver). Ignored unless
     # APP_ENV=dev; every other private / loopback / link-local target stays blocked.
     allow_local_webhooks: bool = False

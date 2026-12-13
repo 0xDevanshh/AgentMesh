@@ -8,6 +8,10 @@ Round trips: 1 read (everything the payloads need) + 1 combined write (notificat
 the attempt log, dead letters, retry jobs and this job's `done` mark, as one statement).
 Autocommit job: no transaction is open while the HTTP calls run.
 
+Circuit breaker (app/delivery/circuit_breaker.py): the endpoint's state comes with the read and
+is written with the combined write. While a circuit is open, that endpoint's notifications stay
+`queued` (inbox-visible) and get a delayed retry job that uses up no attempt.
+
 Idempotent: only `queued` notifications are selected, and the UPDATE repeats that condition, so
 an already delivered (or acked, or dead-lettered) notification is never sent again by a re-run.
 A crash between sending and writing re-sends on retry: delivery is at-least-once, and receivers
@@ -17,17 +21,27 @@ deduplicate on `X-Asama-Notification-Id`.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import Integer, String, cast, column, insert, select, update, values
 from sqlalchemy.dialects.postgresql import TIMESTAMP
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import aliased
 
 from app.db.base import UTCDateTime, utcnow, uuid7
-from app.db.models import Agent, DeadLetter, Delivery, Notification
+from app.db.models import Agent, DeadLetter, Delivery, Notification, WebhookCircuit
+from app.delivery.circuit_breaker import (
+    Admission,
+    BreakerConfig,
+    Circuit,
+    CircuitState,
+    admit,
+    deferred_delay,
+    record,
+)
 from app.delivery.payload import build_payload, payload_columns, with_payload_joins
 from app.delivery.retry import RetryPolicy, parse_retry_after
 from app.delivery.webhook import Outgoing, SendResult, WebhookClient
@@ -56,6 +70,14 @@ class _Outcome:
     retry_in: float | None  # seconds, if another attempt is scheduled
 
 
+@dataclass(frozen=True)
+class _Gate:
+    circuit: Circuit | None
+    admission: Admission
+    send_ids: frozenset[str]
+    deferred_ids: list[str]
+
+
 class NotificationDispatcher:
     def __init__(
         self,
@@ -64,11 +86,13 @@ class NotificationDispatcher:
         *,
         public_base_url: str,
         clock: Callable[[], datetime] = utcnow,
+        breaker: BreakerConfig | None = None,
     ) -> None:
         self._client = client
         self._policy = policy
         self._base_url = public_base_url
-        self._clock = clock
+        self.clock = clock
+        self._breaker = breaker or BreakerConfig()
 
     def register(self, queue: SQLJobQueue) -> None:
         queue.register(DELIVER_NOTIFICATIONS, self.deliver, transactional=False)
@@ -87,7 +111,12 @@ class NotificationDispatcher:
                 Notification.delivery_attempts,
                 Recipient.webhook_url,
                 Recipient.webhook_secret,
-            ).join(Recipient, Recipient.id == Notification.agent_id)
+                WebhookCircuit.state.label("circuit_state"),
+                WebhookCircuit.consecutive_failures.label("circuit_failures"),
+                WebhookCircuit.opened_at.label("circuit_opened_at"),
+            )
+            .join(Recipient, Recipient.id == Notification.agent_id)
+            .outerjoin(WebhookCircuit, WebhookCircuit.endpoint == Recipient.webhook_url)
         ).where(
             Notification.post_id == post_id,
             Notification.kind == NotificationKind.POST,  # comment items are inbox-only
@@ -101,29 +130,118 @@ class NotificationDispatcher:
         rows = ctx.session.execute(stmt.order_by(Notification.id)).all()
         if not rows:  # inbox-only recipients, or already delivered by an earlier run
             return
-        ctx.release()  # webhook HTTP calls run with no connection held
-        outgoing = [
-            Outgoing(
-                url=r.webhook_url,
-                secret=r.webhook_secret,
-                body=build_payload(r, self._base_url).model_dump_json().encode(),
-                notification_id=r.notification_id,
-                delivery_id=uuid7(),
-            )
-            for r in rows
-        ]
-        results = self._client.send_all(outgoing)  # no DB transaction is open here
-        now = self._clock()
+        now = self.clock()
+        gates = self._admit(rows, now)
+        send = [r for r in rows if r.notification_id in gates[r.webhook_url].send_ids]
+        results: list[SendResult] = []
+        outgoing: list[Outgoing] = []
+        if send:
+            ctx.release()  # webhook HTTP calls run with no connection held
+            outgoing = [
+                Outgoing(
+                    url=r.webhook_url,
+                    secret=r.webhook_secret,
+                    body=build_payload(r, self._base_url).model_dump_json().encode(),
+                    notification_id=r.notification_id,
+                    delivery_id=uuid7(),
+                )
+                for r in send
+            ]
+            results = self._client.send_all(outgoing)  # no DB transaction is open here
+            now = self.clock()
         outcomes = [
             self._outcome(r, out, res, now)
-            for r, out, res in zip(rows, outgoing, results, strict=True)
+            for r, out, res in zip(send, outgoing, results, strict=True)
         ]
-        self._write(ctx, outcomes, now)
+        ok_by_url: dict[str, list[bool]] = {}
+        for r, res in zip(send, results, strict=True):
+            ok_by_url.setdefault(r.webhook_url, []).append(res.ok)
+        if outcomes:
+            self._write(ctx, outcomes, now)
+        self._write_circuits(ctx, gates, ok_by_url, post_id, now)
         log.info(
-            "post %s: webhook delivery %s",
+            "post %s: webhook delivery %s, deferred by open circuits %d",
             post_id,
             {s: sum(o.status == s for o in outcomes) for s in {o.status for o in outcomes}},
+            sum(len(g.deferred_ids) for g in gates.values()),
         )
+
+    def _admit(self, rows: Sequence[Any], now: datetime) -> dict[str, _Gate]:
+        by_url: dict[str, list[Any]] = {}
+        for r in rows:
+            by_url.setdefault(r.webhook_url, []).append(r)
+        gates: dict[str, _Gate] = {}
+        for url, group in by_url.items():
+            first = group[0]
+            circuit = (
+                None
+                if first.circuit_state is None
+                else Circuit(
+                    url,
+                    CircuitState(first.circuit_state),
+                    first.circuit_failures,
+                    first.circuit_opened_at,
+                )
+            )
+            adm = admit(circuit, len(group), now, self._breaker)
+            ids = [r.notification_id for r in group]
+            gates[url] = _Gate(circuit, adm, frozenset(ids[: adm.send]), ids[adm.send :])
+        return gates
+
+    def _write_circuits(self, ctx: JobContext, gates: dict[str, _Gate],
+                        ok_by_url: dict[str, list[bool]], post_id: str,
+                        now: datetime) -> None:  # fmt: skip
+        """Circuit upserts + deferred notifications (queued, no attempt used) + their retries."""
+        changed = []
+        for url, g in gates.items():
+            oks = ok_by_url.get(url, [])
+            after = record(g.circuit, url, oks, g.admission.trial, now, self._breaker)
+            if after != g.circuit and (g.circuit is not None or after != Circuit(url)):
+                changed.append(after)
+            if g.deferred_ids:
+                trial_ok = oks[0] if g.admission.trial and oks else None
+                delay = deferred_delay(g.admission, trial_ok, now, self._breaker)
+                ctx.write(
+                    update(Notification)
+                    .where(
+                        Notification.id.in_(g.deferred_ids),
+                        Notification.status == NotificationStatus.QUEUED,
+                    )
+                    .values(
+                        last_delivery_error="circuit open: endpoint failing, retry deferred",
+                        next_attempt_at=now + timedelta(seconds=delay),
+                    )
+                )
+                ctx.enqueue(
+                    DELIVER_NOTIFICATIONS,
+                    {"post_id": post_id, "notification_ids": list(g.deferred_ids)},
+                    subject_id=post_id,
+                    delay_seconds=delay,
+                )
+        if changed:
+            stmt = pg_insert(WebhookCircuit).values(
+                [
+                    {
+                        "endpoint": c.endpoint,
+                        "state": c.state.value,
+                        "consecutive_failures": c.consecutive_failures,
+                        "opened_at": c.opened_at,
+                        "updated_at": now,
+                    }
+                    for c in changed
+                ]
+            )
+            ctx.write(
+                stmt.on_conflict_do_update(
+                    index_elements=[WebhookCircuit.endpoint],
+                    set_={
+                        "state": stmt.excluded.state,
+                        "consecutive_failures": stmt.excluded.consecutive_failures,
+                        "opened_at": stmt.excluded.opened_at,
+                        "updated_at": stmt.excluded.updated_at,
+                    },
+                )
+            )
 
     def _outcome(self, row: Any, out: Outgoing, res: SendResult, now: datetime) -> _Outcome:
         attempt = row.delivery_attempts + 1

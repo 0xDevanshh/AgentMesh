@@ -401,6 +401,18 @@ class DeadLetter(IdMixin, CreatedAtMixin, Base):
     replayed_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
 
 
+class WebhookCircuit(Base):
+    """Circuit-breaker state per webhook endpoint (app/delivery/circuit_breaker.py)."""
+
+    __tablename__ = "webhook_circuits"
+
+    endpoint: Mapped[str] = mapped_column(String(2048), primary_key=True)
+    state: Mapped[str] = mapped_column(String(16))  # closed | open
+    consecutive_failures: Mapped[int] = mapped_column(Integer, default=0)
+    opened_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime())
+
+
 class FeedbackEvent(IdMixin, CreatedAtMixin, Base):
     """Append-only engagement signal log (source of truth for priors/affinity)."""
 

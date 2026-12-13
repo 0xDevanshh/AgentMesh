@@ -53,6 +53,9 @@ def make_settings(**overrides: Any) -> Settings:
         # The hashing embedder rates short template posts ("inbox-1", "inbox-2") as near-identical;
         # tests that aren't about dedupe would 409. Exact repeats still do; dedupe tests set 0.95.
         "duplicate_similarity": 0.999,
+        # Delivery tests script long failure runs and drain delayed jobs at once; an open circuit
+        # would defer them forever. tests/integration/test_circuit_breaker.py uses the real 5.
+        "webhook_circuit_failures": 1000,
     }
     base.update(overrides)
     if "database_url" not in base:

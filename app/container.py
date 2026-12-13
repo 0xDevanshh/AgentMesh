@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.config import Settings
 from app.db.models import EMBEDDING_DIM
 from app.db.session import create_db_engine, create_session_factory
+from app.delivery.circuit_breaker import BreakerConfig
 from app.delivery.dispatcher import NotificationDispatcher
 from app.delivery.retry import RetryPolicy
 from app.delivery.url_guard import Resolver, system_resolver
@@ -136,6 +137,10 @@ def build_container(
         webhooks,
         RetryPolicy(max_attempts=settings.webhook_max_attempts),
         public_base_url=settings.public_base_url,
+        breaker=BreakerConfig(
+            failure_threshold=settings.webhook_circuit_failures,
+            open_seconds=settings.webhook_circuit_open_seconds,
+        ),
     )
     dispatcher.register(jobs)
     responder = Responder(llm, not_relevant_confidence=settings.responder_not_relevant_confidence)
