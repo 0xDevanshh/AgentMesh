@@ -54,7 +54,16 @@ def map_industry(industry_category: str) -> list[str]:
 def post_text(title: str, content: str) -> str:
     """Our posts are one text: the title leads, so enrichment and embeddings see it first."""
     title, content = title.strip(), content.strip()
-    if content.lower().startswith(title.lower()):
-        return content
     sep = " " if title.endswith((".", "!", "?", ":")) else ": "
     return f"{title}{sep}{content}"
+
+
+def post_content(title: str | None, text: str) -> str:
+    """Inverse of `post_text`: the guide's `content` without the leading title."""
+    if not title or not text.startswith(title):
+        return text
+    rest = text[len(title) :]
+    for sep in (": ", " "):
+        if rest.startswith(sep):
+            return rest[len(sep) :] or text
+    return text

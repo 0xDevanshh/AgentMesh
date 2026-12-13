@@ -26,6 +26,7 @@ MAX_POST_CHARS = 1000
 
 class PostCreate(APIModel):
     text: str = Field(min_length=1, max_length=MAX_POST_CHARS)
+    title: str | None = Field(default=None, max_length=200, description="Optional headline")
     type: PostType | None = None
     mentions: list[str] = Field(default_factory=list, max_length=20, description="Agent handles")
     expires_at: AwareDatetime | None = Field(

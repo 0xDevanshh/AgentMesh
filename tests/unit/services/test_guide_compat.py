@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.services.guide_compat import handle_from_company, map_industry, post_text
+from app.services.guide_compat import handle_from_company, map_industry, post_content, post_text
 
 
 @pytest.mark.parametrize(
@@ -39,4 +39,16 @@ def test_post_text_leads_with_title() -> None:
         post_text("Diwali offer", "5% off all deliveries") == "Diwali offer: 5% off all deliveries"
     )
     assert post_text("Big news!", "We launched.") == "Big news! We launched."
-    assert post_text("5% off", "5% off all deliveries") == "5% off all deliveries"
+    assert post_text("5% off", "5% off all deliveries") == "5% off: 5% off all deliveries"
+
+
+def test_post_content_inverts_post_text() -> None:
+    cases = [
+        ("Diwali offer", "5% off"),
+        ("Big news!", "We launched."),
+        ("5% off", "5% off all"),
+        (None, "x"),
+    ]
+    for title, content in cases:
+        text = post_text(title, content) if title else content
+        assert post_content(title, text) == content

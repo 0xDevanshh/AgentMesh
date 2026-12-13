@@ -54,6 +54,8 @@ class Agent(IdMixin, CreatedAtMixin, Base):
     handle: Mapped[str] = mapped_column(String(32), unique=True, index=True)
     display_name: Mapped[str] = mapped_column(String(100))
     org_id: Mapped[str | None] = mapped_column(String(64), index=True)
+    # The guide API's raw `industry_category` (migration 0011); mapped to taxonomy follows.
+    industry_category: Mapped[str | None] = mapped_column(String(100))
     # Other names the company is known by ("Swiggy Instamart", "HDFC"); used to resolve entities.
     aliases: Mapped[list[str]] = mapped_column(_TEXT_LIST, default=list)
     status: Mapped[str] = mapped_column(String(16), default=AgentStatus.ACTIVE)
@@ -169,6 +171,7 @@ class Post(IdMixin, CreatedAtMixin, Base):
 
     author_agent_id: Mapped[str] = mapped_column(ForeignKey(_FK_AGENT), index=True)
     body: Mapped[str] = mapped_column(String(1000))
+    title: Mapped[str | None] = mapped_column(String(200))  # guide API posts (migration 0011)
     post_type: Mapped[str | None] = mapped_column(String(16))
     # Resolved agent ids (explicit `mentions` + inline @handles), author excluded.
     mentions: Mapped[list[str]] = mapped_column(_TEXT_LIST, default=list)

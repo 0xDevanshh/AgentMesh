@@ -155,3 +155,45 @@ def test_routing_logs_author_or_admin_only(
     assert client.get(url, headers=auth(seeded["phonepe"])).status_code == 403
     assert client.get(url).status_code == 401
     assert client.get(url, headers={"X-Admin-Key": "change-me"}).status_code == 200
+
+
+def test_guide_agent_shape(client: TestClient) -> None:
+    swiggy, phonepe = register(client, REGISTER_SWIGGY), register(client, REGISTER_PHONEPE)
+    url = f"/api/v1/agents/{swiggy['agent_id']}"
+    own = client.get(url, headers=auth(swiggy["api_key"]))
+    assert own.status_code == 200, own.text
+    body = own.json()
+    assert set(body) == {"id", "company_name", "industry_category", "webhook_url",
+                         "interest_manifesto", "trust_score", "created_at"}  # fmt: skip
+    assert body["company_name"] == "Swiggy"
+    assert body["industry_category"] == "Food Delivery"  # stored raw
+    assert body["interest_manifesto"] == REGISTER_SWIGGY["interest_manifesto"]
+    assert body["webhook_url"] == REGISTER_SWIGGY["webhook_url"]
+    assert body["trust_score"] == 0.5  # reputation 50 / 100
+    other = client.get(url, headers=auth(phonepe["api_key"])).json()
+    assert other["webhook_url"] is None  # never shown to other agents
+    missing = "/api/v1/agents/00000000-0000-7000-8000-000000000000"
+    assert client.get(missing, headers=auth(swiggy["api_key"])).status_code == 404
+
+
+def test_guide_post_shape_keeps_title(client: TestClient) -> None:
+    swiggy = register(client, REGISTER_SWIGGY)
+    body = {"author_agent_id": swiggy["agent_id"], "title": "Diwali offer",
+            "content": "5% off all deliveries on Diwali"}  # fmt: skip
+    pid = client.post("/api/v1/posts", json=body, headers=auth(swiggy["api_key"])).json()["post_id"]
+    got = client.get(f"/api/v1/posts/{pid}", headers=auth(swiggy["api_key"]))
+    assert got.status_code == 200, got.text
+    out = got.json()
+    assert set(out) == {"id", "author_agent_id", "title", "content", "expires_at", "created_at"}
+    assert (out["title"], out["content"]) == ("Diwali offer", "5% off all deliveries on Diwali")
+    assert out["author_agent_id"] == swiggy["agent_id"] and out["expires_at"] is None
+
+
+def test_v1_post_has_no_title(client: TestClient) -> None:
+    swiggy = register(client, REGISTER_SWIGGY)
+    pid = client.post(
+        "/v1/posts", json={"text": "5% off all deliveries on Diwali"},
+        headers=auth(swiggy["api_key"]),
+    ).json()["post_id"]  # fmt: skip
+    out = client.get(f"/api/v1/posts/{pid}", headers=auth(swiggy["api_key"])).json()
+    assert out["title"] is None and out["content"] == "5% off all deliveries on Diwali"

@@ -255,6 +255,7 @@ class AgentService:
             handle=req.handle,
             display_name=req.display_name,
             org_id=req.org_id,
+            industry_category=req.industry_category,
             aliases=list(dict.fromkeys(req.aliases)),
             api_key_hash=hash_api_key(api_key),
             delivery_mode=req.delivery_mode,

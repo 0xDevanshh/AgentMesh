@@ -93,6 +93,7 @@ def _fingerprint(req: PostCreate) -> str:
     canonical = json.dumps(
         {
             "text": req.text,
+            "title": req.title,
             "type": req.type.value if req.type else None,
             "mentions": sorted(req.mentions),
             "expires_at": req.expires_at.isoformat() if req.expires_at else None,
@@ -239,6 +240,7 @@ class PostService:
                 id=post_id,
                 author_agent_id=author.agent_id,
                 body=req.text,
+                title=req.title,
                 post_type=req.type.value if req.type else None,
                 mentions=[found.found[h] for h in handles],
                 expires_at=req.expires_at,

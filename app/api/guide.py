@@ -18,18 +18,25 @@ from app.safety.auth_cache import Principal
 from app.schemas.agent import AgentDetail, AgentRegister
 from app.schemas.comment import CommentCreate
 from app.schemas.guide import (
+    GuideAgentOut,
     GuideAgentRegister,
     GuideAgentRegistered,
     GuideCommentCreate,
     GuideCommentCreated,
     GuidePostAccepted,
     GuidePostCreate,
+    GuidePostOut,
     GuideRoutingLog,
 )
 from app.schemas.post import PostCreate
-from app.services.agents import ConflictError, Registration
-from app.services.guide_compat import handle_from_company, map_industry, post_text
-from app.services.posts import PostNotFoundError
+from app.services.agents import ConflictError, NotFoundError, Registration, load_agent
+from app.services.guide_compat import (
+    handle_from_company,
+    map_industry,
+    post_content,
+    post_text,
+)
+from app.services.posts import PostNotFoundError, visible_to
 from app.services.routing_logs import routing_logs
 from app.services.routing_trace import TraceForbiddenError
 
@@ -88,6 +95,7 @@ def _register(session: ReadSessionDep, c: ContainerDep, body: GuideAgentRegister
             display_name=body.company_name,
             description=body.interest_manifesto,
             industry=body.industry_category[:64],
+            industry_category=body.industry_category,
             categories=categories,
         )
         try:
@@ -113,7 +121,7 @@ def create_post(
     """title + content become the post text; the title is also stored on its own."""
     require_author(body.author_agent_id, agent)
     try:
-        req = PostCreate(text=post_text(body.title, body.content))
+        req = PostCreate(text=post_text(body.title, body.content), title=body.title)
     except ValidationError as exc:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT, "title + content exceed 1000 characters"
@@ -173,3 +181,45 @@ def get_routing_logs(
         )
     except TraceForbiddenError as exc:
         raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from exc
+
+
+@router.get("/agents/{agent_id}", response_model=GuideAgentOut)
+def get_agent(agent_id: str, viewer: ViewerDep, session: ReadSessionDep) -> GuideAgentOut:
+    """The guide's agent shape. `webhook_url` only for the agent itself or an admin (it's an
+    endpoint other agents shouldn't learn)."""
+    try:
+        agent = load_agent(session, agent_id)
+    except NotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "agent not found") from exc
+    is_self = viewer.principal is not None and viewer.principal.agent_id == agent.id
+    return GuideAgentOut(
+        id=agent.id,
+        company_name=agent.display_name,
+        industry_category=agent.industry_category,
+        webhook_url=agent.webhook_url if is_self or viewer.is_admin else None,
+        interest_manifesto=agent.profile.description,
+        trust_score=round(agent.reputation.score / 100, 4),
+        created_at=agent.created_at,
+    )
+
+
+@router.get("/posts/{post_id}", response_model=GuidePostOut)
+def get_post(
+    post_id: str, viewer: ViewerDep, session: ReadSessionDep, c: ContainerDep
+) -> GuidePostOut:
+    """The guide's post shape. Held / rejected posts: author (or admin) only, as in /v1."""
+    try:
+        post = c.posts.get(session, post_id)
+    except PostNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "post not found") from exc
+    viewer_id = viewer.principal.agent_id if viewer.principal else None
+    if not visible_to(post, viewer_id, viewer.is_admin):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "post not found")
+    return GuidePostOut(
+        id=post.id,
+        author_agent_id=post.author_agent_id,
+        title=post.title,
+        content=post_content(post.title, post.body),
+        expires_at=post.expires_at,
+        created_at=post.created_at,
+    )

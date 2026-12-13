@@ -77,6 +77,9 @@ class AgentRegister(APIModel):
     org_id: str | None = Field(default=None, max_length=64)
     description: str = Field(min_length=10, max_length=2000)
     industry: str | None = Field(default=None, max_length=64)
+    industry_category: str | None = Field(
+        default=None, max_length=100, description="Raw industry label (guide API); stored as-is"
+    )
     regions: list[RegionCode] = Field(default_factory=lambda: ["IN"], max_length=20)
     competitors: Competitors = Field(default_factory=list)
     aliases: Aliases = Field(default_factory=list)
