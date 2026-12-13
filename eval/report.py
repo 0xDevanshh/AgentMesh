@@ -26,6 +26,19 @@ from eval.versions import (
 )
 
 NOTES_START, NOTES_END = "<!-- notes:start -->", "<!-- notes:end -->"
+# Hand-written "How to read these numbers" block under the title; kept across re-renders.
+HOWTO_START, HOWTO_END = "<!-- howto:start -->", "<!-- howto:end -->"
+
+
+def keep_howto(md: str, old: str | None) -> str:
+    """Re-insert the hand-written block from the previous report right after the title."""
+    if not old or HOWTO_START not in old or HOWTO_END not in old:
+        return md
+    block = HOWTO_START + old.split(HOWTO_START, 1)[1].split(HOWTO_END, 1)[0] + HOWTO_END
+    title, _, rest = md.partition("\n\n")
+    return f"{title}\n\n{block}\n\n{rest}"
+
+
 STRATEGIES = [
     ("s1", "1 Embedding only (best-F1 threshold, tuned on this set)", ()),
     ("s2", "2 Tags only (direct categories, no graph)", ("enrich",)),
@@ -379,6 +392,7 @@ def write_report(res: dict[str, Any], here: Path, *, mock: bool) -> str:
     before = json.loads(before_path.read_text()) if before_path.exists() and not mock else None
     md = render(res, m, bench, notes, before)
     held = heldout.extract(path.read_text()) if path.exists() else None
+    md = keep_howto(md, path.read_text() if path.exists() else None)
     path.write_text(heldout.splice(md, held) if held else md)
     rows = [f"{s['name'][:44]:<44} P {s['precision']:.1%}  R {s['recall']:.1%}  "
             f"F1 {s['f1']:.3f}  spam {s['spam_rate']:.1%}  {s['notifications_per_post']:.2f}/post"
