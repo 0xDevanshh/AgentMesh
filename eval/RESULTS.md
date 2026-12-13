@@ -200,23 +200,18 @@ reward points) on any merchant offer, and a payment app can stack a payment offe
 the change was informed by a result on this dataset, the strategy-5 numbers are not blind to it.
 All posts were re-judged with `relevance-v2`.
 
-### Where it still fails
+### Known issues (system frozen at tag `eval-freeze`; fixes NOT applied)
 
-**Misses (3):**
-1. **p47, Flipkart and Amazon India** (`occasion_only`): PhonePe's "₹100 cashback on e-commerce
-   orders … this festive season" is enriched as `payments` + `festive_offers`; the marketplaces
-   are reached only through `festive_offers → ecommerce`, so the occasion rule drops them. A
-   `payments → ecommerce` merchant edge (payment offers drive orders to merchants) would give them
-   a real path.
-2. **p52, Amazon India** (judge: "No direct business action for Amazon marketplace"): a judge miss.
+Routing, the judge prompt (`relevance-v2`), the graph and the thresholds are frozen so the
+held-out set below measures the same system. Each row is the fix we would make next.
 
-**False positives (6), all at the judge:** the new partner sentence makes the judge generous to
-payment apps whenever a payment could be involved.
-- p44 (Bajaj "₹9,999 down payment and EMI"): Paytm, PhonePe.
-- p60 (Amazon Pay cashback on Jio recharges): Google Pay, Paytm, PhonePe. They compete with
-  Amazon Pay; the judge doesn't know the author's payment product is its own. Passing the
-  `author_owned` correction to the judge ("the author's own payment product") is the next fix.
-- p61 (HDFC two-wheeler loan for Ola S1 buyers): Bajaj Auto, a competitor of Ola, not of HDFC.
+| # | Post | Agent(s) | Type | Stage | Cause | Fix we'd make (not applied) |
+|---|---|---|---|---|---|---|
+| 1 | p47 PhonePe "₹100 cashback on e-commerce orders … festive season" | Flipkart, Amazon India | miss | occasion_only | Enriched as `payments` + `festive_offers`; the marketplaces are reached only via `festive_offers → ecommerce`, which can't qualify a candidate alone | Add a `payments → ecommerce` merchant edge (`intents: offer`, ~0.5, relation `cross_sell`): a payment offer on e-commerce orders drives orders to the merchants |
+| 2 | p52 Flipkart sale | Amazon India | miss | judge | Judge: "No direct business action for Amazon marketplace" — it reads the rubric's "compete" clause as instruments only | Name market-share reaction to a direct competitor's sale as a relevant action in the rubric (needs a `JUDGE_PROMPT_VERSION` bump and a re-run) |
+| 3 | p44 Bajaj "₹9,999 down payment and EMI" | Paytm, PhonePe | false positive | judge | Judge: "Can stack UPI cashback on the Pulsar purchase offer"; the partner sentence makes it generous whenever a payment could happen | Tell the judge which categories came from deterministic corrections (`down_payment` → lending), and scope the stacking sentence to offers whose categories include a merchant category |
+| 4 | p60 Amazon Pay cashback on Jio recharges | Google Pay, Paytm, PhonePe | false positive | judge | Judge: "Stack UPI cashback on Jio recharge offer"; it doesn't know `payments` is the author's own product (Amazon Pay), so the payment apps are competitors here | Pass `author_owned` categories to the judge ("the author's own payment product: agents in this category compete with it") |
+| 5 | p61 HDFC two-wheeler loan for Ola S1 buyers | Bajaj Auto | false positive | judge | Judge: "Can stack Bajaj financing … on the Ola S1 loan offer"; Bajaj competes with the product the post promotes, not with HDFC | Extend the competitor filter to entities the post promotes (resolved entity = a competitor of the candidate → filter unless `competitive_intel`) |
 
 ### Label disputes
 
