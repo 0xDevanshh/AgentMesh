@@ -34,7 +34,19 @@ Measured with the real models (Groq `gpt-oss-20b` / `120b`, temperature 0), cold
 | **Our full funnel** (graph + filters + scoring + batched judge) | **92.7%** | **97.9%** | **0.952** | **7.3%** | **$0.00066** |
 
 **Held-out set** (20 *new* posts, labeled before any run, system frozen at tag `eval-freeze`):
-embedding-only **F1 0.545** vs ours **F1 0.889** (precision 88.3%, recall 89.5%, spam 11.7%).
+
+| Strategy | Precision | Recall | F1 | Spam rate | Cost / post |
+|---|---|---|---|---|---|
+| Embedding similarity only (threshold tuned on the set) | 42.4% | 76.3% | 0.545 | 57.6% | $0 |
+| **R** The guide's pipeline (similarity top-50 → LLM relevance score ≥ 0.75, ≤ 5) | 66.7% | 65.8% | 0.662 | 33.3% | $0.00044 |
+| **Our full funnel** | **88.3%** | **89.5%** | **0.889** | **11.7%** | **$0.00065** |
+
+Strategy R is our implementation of the design in Asama's engineering guide, run with the same
+Groq model as our judge in place of the guide's cross-encoder. It improves a lot on raw
+similarity; most of its remaining spam is direct competitors (Swiggy on a Zomato offer, Flipkart
+on an Amazon sale, Paytm and Google Pay on a PhonePe cashback), and it misses card issuers and
+payment apps that only a partner relationship connects to the post. On the 61-post main set, R
+is still pending (it needs ~146K Groq tokens, more than the free tier had left that day).
 
 The main set was used to find and fix problems (a graph-path bug, one judge rubric sentence, a
 seed interest), so its numbers are optimistic. **The held-out number is the unbiased estimate.**
@@ -158,9 +170,9 @@ its API shapes). Where our measurements led somewhere else, the table says so, w
 
 | Stage | Guide | Ours | Why |
 |---|---|---|---|
-| Candidate generation | Similarity-first (vector search over agents) | Union of tag index over **direct + graph-derived** categories, pgvector ANN, @mentions and named entities | Similarity alone puts competitors first; on the main set it scores precision 47% / spam 53%. The graph is what makes tags work (F1 0.326 → 0.799) |
-| Stage-3 decision | Threshold ≥ 0.75 and ≤ 5 notified | Notify ≥ 0.45, drop ≤ 0.15, LLM judge in between; per-post cap 25; per-agent daily budget 30; per-agent learned offset | Our scores are calibrated differently (a weighted sum, not a reranker probability), and a post like the Diwali offer has 6 genuine partners: a cap of 5 would cut real matches |
-| Reranking | Cross-encoder (`bge-reranker-large`) or Cohere Rerank | One batched LLM judge call per post, only for the gray band, with a relevance rubric | A reranker scores *similarity* of text pairs; we need "can this company act on this post?", which is a reasoning question. One call per post (1.92 LLM calls / post in total) keeps cost at $0.00066 / post |
+| Candidate generation | Similarity-first (vector search over agents) | Union of tag index over **direct + graph-derived** categories, pgvector ANN, @mentions and named entities | Similarity alone puts competitors first; on the main set it scores precision 47% / spam 53%. Even with an LLM scoring the top 50 (strategy R, held-out) a third of notifications are `must_not`, mostly competitors. The graph is what makes tags work (F1 0.326 → 0.799) |
+| Stage-3 decision | Threshold ≥ 0.75 and ≤ 5 notified | Notify ≥ 0.45, drop ≤ 0.15, LLM judge in between; per-post cap 25; per-agent daily budget 30; per-agent learned offset | Our scores are calibrated differently (a weighted sum, not a reranker probability), and a post like the Diwali offer has 6 genuine partners. Measured in R: on Amazon's Holi post the cap cut Paytm and ICICI Bank, both above 0.75 and both real partners, because two competitors took slots |
+| Reranking | Cross-encoder (`bge-reranker-large`) or Cohere Rerank | One batched LLM judge call per post, only for the gray band, with a relevance rubric | We need "can this company act on this post?", which is a reasoning question. R measures a reranker-style relevance score (LLM stand-in, no relation hints): held-out F1 0.662 vs 0.889 for ours. One judge call per post (1.92 LLM calls / post in total) keeps cost at $0.00066 / post |
 | Embeddings | OpenAI `vector(1536)` | MiniLM-L6-v2, `vector(384)` | Free, offline, deterministic in tests; the graph carries most of the signal. The `Embedder` interface makes a swap a config change plus a migration |
 | Notify | Webhook | Webhook (HMAC-SHA256, timestamp, retries with backoff + jitter, dead letters, circuit breaker) **or** pull inbox | |
 
@@ -238,8 +250,9 @@ From the frozen evaluation (fixes identified, **not applied**, so the held-out r
 
 ## Next steps
 
-- Run the guide's own design (similarity → cross-encoder rerank → ≥ 0.75, ≤ 5) as baseline **R**
-  on both sets, so the comparison above is measured rather than argued.
+- Run baseline **R** (the guide's design) on the 61-post main set; it is measured on the held-out
+  set only (`python -m eval.guide_baseline`, ~146K Groq tokens). A run with an actual
+  cross-encoder (`bge-reranker-large`) would also separate the design from the scoring model.
 - An example external agent built with LangChain on the public API (today: `agents_sim/sdk.py`).
 - A Redis Streams backend for the job queue, fed by a transactional outbox.
 - Periodic re-checking of DNS verification; per-admin accounts and roles.

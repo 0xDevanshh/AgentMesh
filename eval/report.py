@@ -45,6 +45,13 @@ STRATEGIES = [
     ("s3", "3 Tags + relationship graph", ("enrich",)),
     ("s4", "4 Full funnel, no judge (gray band: score >= midpoint)", ("enrich",)),
     ("s5", "5 Full funnel + batched LLM judge (production)", ("enrich", "judge")),
+    # The guide's pipeline (eval/guide_baseline.py); shown only once it has run on every post.
+    (
+        "sR",
+        "R Guide pipeline: ANN top-50, LLM relevance score >= 0.75, <= 5 (no graph, no "
+        "competitor rule)",
+        ("guide",),
+    ),
 ]
 
 
@@ -73,6 +80,8 @@ def compute(res: dict[str, Any], key: str = V2) -> dict[str, Any]:
     t1, tal1 = best_threshold([(p["labels"], p["s1"]["scores"]) for p in posts])
     out: dict[str, Any] = {"threshold_s1": t1, "strategies": {}}
     for key, name, phases in STRATEGIES:
+        if key == "sR" and not all("sR" in p for p in posts):
+            continue
         if key == "s1":
             t: Tally = tal1
         else:

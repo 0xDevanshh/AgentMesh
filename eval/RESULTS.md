@@ -11,6 +11,7 @@ find and fix problems, so its numbers are optimistic. The 20-post held-out set
 | Held-out (20 posts) | Precision | Recall | F1 | Spam rate |
 |---|---|---|---|---|
 | 1 Embedding only (threshold tuned on the set: its best case) | 42.4% | 76.3% | 0.545 | 57.6% |
+| R The guide's pipeline (similarity → LLM relevance score ≥ 0.75, ≤ 5) | 66.7% | 65.8% | 0.662 | 33.3% |
 | 2 Tags only (no graph) | 54.2% | 28.9% | 0.377 | 45.8% |
 | 3 Tags + relationship graph | 79.6% | 86.8% | 0.831 | 20.4% |
 | 4 Full funnel, no judge | 90.5% | 81.6% | 0.858 | 9.5% |
@@ -101,6 +102,7 @@ Strategy 1's threshold (0.29 on the calibrated similarity, v2 labels) is the bes
 | 3 Tags + relationship graph | 79.6% | 86.8% | 0.831 | 20.4% | 2.70 | 1.00 | 1888 | $0.00037 | 0.01 / 0.01 |
 | 4 Full funnel, no judge (gray band: score >= midpoint) | 90.5% | 81.6% | 0.858 | 9.5% | 2.10 | 1.00 | 1888 | $0.00037 | 0.69 / 0.95 |
 | 5 Full funnel + batched LLM judge (production) | 88.3% | 89.5% | 0.889 | 11.7% | 3.00 | 1.85 | 3215 | $0.00065 | 0.59 / 0.71 |
+| R Guide pipeline: ANN top-50, LLM relevance score >= 0.75, <= 5 (no graph, no competitor rule) | 66.7% | 65.8% | 0.662 | 33.3% | 2.85 | 1.00 | 1956 | $0.00044 | 12.03 / 19.44 |
 
 | Strategy 5 | Precision | Recall | F1 | Spam rate |
 |---|---|---|---|---|
@@ -309,6 +311,65 @@ Groq usage for the held-out run: 37 calls (20 enrichment, 17 judge), 64,298 toke
 406 s of rate-limit waiting (second account). No system change was made after seeing these
 results; the fixes we'd make are the same kind as below (a reverse card → merchant edge, a
 narrower stacking sentence).
+
+### Strategy R: the guide's pipeline, measured
+
+`eval/guide_baseline.py` runs the pipeline from Asama's engineering guide on the same posts:
+hard filters (author, suspended, blocks / mutes; **no** competitor rule, **no** relationship
+graph) → ANN top-50 by embedding similarity of the post text (all 14 other agents at our size) →
+one batched call to the fast Groq model scoring every candidate 0–1 from the post and the agent's
+description and interests only (no relation hints, no offer catalog; prompt version
+`guide-rerank-v1`, separate from our judge's) → notify if ≥ 0.75, at most 5 per post. Temperature
+0, scores cached per (prompt version, model, post, agent). The guide names a cross-encoder
+(`bge-reranker-large`) or Cohere Rerank for the scoring step; an LLM scorer on the same key is
+the closest stand-in we can run, so R measures the guide's *design* (similarity-first, one
+relevance score, a fixed threshold and cap), not those specific models. R's latency column
+includes embedding the post text (~12 ms), which strategies 1–5 get precomputed.
+
+**Held-out set (20 posts, run after the freeze):**
+
+| Strategy | Precision | Recall | F1 | Spam rate | Notif./post | LLM calls/post | Cost/post |
+|---|---|---|---|---|---|---|---|
+| 1 Embedding only (threshold tuned on the set) | 42.4% | 76.3% | 0.545 | 57.6% | 6.60 | 0.00 | $0 |
+| **R Guide pipeline** | 66.7% | 65.8% | 0.662 | 33.3% | 2.85 | 1.00 | $0.00044 |
+| 5 Our funnel + batched judge (production) | 88.3% | 89.5% | 0.889 | 11.7% | 3.00 | 1.85 | $0.00065 |
+
+R improves a lot on raw similarity (the LLM score removes most unrelated agents), but a third of
+its notifications go to agents labeled `must_not`, mostly direct competitors, and it misses about
+a third of the `must` partners. Usage: 20 calls, 39,123 tokens, $0.0087.
+
+**Main set: pending.** R on the 61 main posts needs 61 calls, about 146K tokens (at most 187K)
+by `python -m eval.guide_baseline --plan`. With the held-out run and earlier calls the same day,
+that did not clearly fit in the free tier's 200K tokens/day, so it was not started. Run
+`python -m eval.guide_baseline` to add R to the main tables.
+
+**Where R and our system differ (held-out, with R's own scores and reasons):**
+
+1. **h01, Zomato "split the bill on group orders, 15% off".** R notifies **Swiggy**
+   (`must_not`, score 0.90: "Both are food-delivery platforms; the offer directly benefits
+   Swiggy's user base") and drops HDFC Bank, ICICI Bank and SBI Card (`must`, 0.60 / 0.55 /
+   0.65: "relevance is moderate"). Ours filters Swiggy as Zomato's competitor and notifies all
+   three card issuers through the `food_delivery → cards_credit` card-partner edge.
+2. **h03, Amazon "Holi store, up to 40% off, partner card cashback".** R's two highest scores
+   are the competitors **Flipkart** (0.90: "sale events … directly mirror the Amazon Holi
+   promotion") and **Myntra** (0.85). They take two of the five slots, so **Paytm (0.78) and
+   ICICI Bank (0.75) clear the 0.75 threshold but are cut by the cap**, and Google Pay (0.70)
+   misses it. Ours filters Flipkart and notifies the three payment apps and three card issuers.
+3. **h12, Jio "AirFiber: first month free".** R scores every payment app **0.0** ("Broadband
+   promotion is unrelated to UPI cashback or merchant offers") and notifies nobody. Ours
+   notifies Google Pay, Paytm and PhonePe (`must`) through the `telecom → payments` edge
+   (recharges and bill payments are paid through them).
+4. **h17, PhonePe "₹50 cashback on Swiggy Instamart via PhonePe UPI".** R notifies **Paytm**
+   (0.90) and **Google Pay** (0.85), PhonePe's direct competitors (`must_not`: "Cashback on UPI
+   payments … aligns with PhonePe's UPI cashback offer"). Ours filters both as competitors.
+5. **Where R does better, h08 and h13.** On SBI Card's "10X points on food delivery and OTT", R
+   notifies **Swiggy (0.90) and Zomato (0.85)**, the `must` merchants our system misses (no
+   reverse `cards_credit → merchant` edge, known issue). On Swiggy's quick-commerce market
+   update (h13), R notifies **Zomato** (0.85), which ours drops by rule. Similarity-first
+   retrieval catches same-industry readers our category graph doesn't connect; the same trait
+   is what sends competitors offers in 1, 2 and 4.
+
+No system change was made after seeing R's results.
 
 ### Feedback: engagement-rate learning (the guide's approach) vs relevance learning
 
