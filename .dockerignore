@@ -1,0 +1,22 @@
+# Keep the build context small and secret-free: only what the Dockerfile COPYs is needed.
+.git
+.env
+.env.*
+**/.env
+.venv
+**/__pycache__
+**/*.pyc
+.mypy_cache
+.ruff_cache
+.pytest_cache
+web
+eval
+tests
+docs
+agents_sim
+data/models
+data/eval
+data/seed/dev_keys.json
+*.log
+.DS_Store
+.claude
