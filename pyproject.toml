@@ -21,7 +21,9 @@ dependencies = [
     "httpx>=0.27",
     "numpy>=1.26",
     "pyyaml>=6.0",  # data/taxonomy_relations.yaml (already a transitive dep of huggingface_hub)
-    "sentence-transformers>=3.0",
+    "sentence-transformers>=3.0",  # EMBEDDER=sentence_transformers (local default)
+    "onnxruntime>=1.20",  # EMBEDDER=onnx: same model, no torch (production: requirements-prod.txt)
+    "tokenizers>=0.20",
 ]
 
 [project.optional-dependencies]
@@ -66,6 +68,7 @@ packages = ["app", "agents_sim"]
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-# No stub package installed (disk budget); we only call yaml.safe_load and catch YAMLError.
-module = ["yaml"]
+# No stub packages (disk budget). yaml: only safe_load + YAMLError. onnxruntime ships no
+# py.typed; app/embeddings/onnx_embedder.py treats its session as Any.
+module = ["yaml", "onnxruntime"]
 ignore_missing_imports = true

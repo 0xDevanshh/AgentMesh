@@ -10,7 +10,7 @@ from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 LLMProvider = Literal["mock", "groq"]
-EmbedderName = Literal["sentence_transformers", "hashing"]
+EmbedderName = Literal["sentence_transformers", "onnx", "hashing"]
 _ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -80,6 +80,10 @@ class Settings(BaseSettings):
     embedder: EmbedderName = "sentence_transformers"
     embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
     embedding_dim: int = 384
+    # EMBEDDER=onnx: the same model through onnxruntime (no torch; fits Render's 512 MB).
+    # `make onnx-model` downloads model.onnx + tokenizer.json here; the Docker image bakes them in.
+    onnx_model_dir: Path = _ROOT / "data" / "models" / "all-MiniLM-L6-v2-onnx"
+    onnx_threads: int = Field(default=1, ge=1)
     # pgvector ANN: fetch the nearest `ann_top_k * ann_scan_multiplier` interest rows (capped at
     # 1000, the HNSW ef_search maximum), then keep the best row per agent.
     ann_scan_multiplier: int = Field(default=5, ge=1)

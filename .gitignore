@@ -7,6 +7,8 @@ data/seed/dev_keys.json
 .claude/settings.local.json
 
 # --- Python --------------------------------------------------------------------
+# ONNX model files (make onnx-model; baked into the Docker image at build time)
+data/models/
 .venv/
 __pycache__/
 *.pyc

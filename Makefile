@@ -7,7 +7,7 @@ EMBEDDING_MODEL ?= sentence-transformers/all-MiniLM-L6-v2
 OFFLINE := HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
 
 .DEFAULT_GOAL := help
-.PHONY: help install model migrate reset-db run ui test test-fast test-live test-all seed demo demo-external demo-fresh demo-routing demo-delivery demo-safety eval eval-mock bench simulate lint fmt clean
+.PHONY: help install model onnx-model onnx-parity migrate reset-db run ui test test-fast test-live test-all seed demo demo-external demo-fresh demo-routing demo-delivery demo-safety eval eval-mock bench simulate lint fmt clean
 
 help: ## Show targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-13s %s\n", $$1, $$2}'
@@ -23,6 +23,12 @@ install: $(VENV) ## Create venv, install app + dev + provider extras, cache the 
 
 model: ## Download/cache the embedding model (the only step that needs the network)
 	HF_HUB_OFFLINE=0 $(PY) -c "from sentence_transformers import SentenceTransformer as S; S('$(EMBEDDING_MODEL)', device='cpu'); print('cached $(EMBEDDING_MODEL)')"
+
+onnx-model: ## Download the ONNX export of the embedding model (EMBEDDER=onnx; pinned + checksummed)
+	$(PY) -m scripts.fetch_onnx_model
+
+onnx-parity: ## Check EMBEDDER=onnx reproduces sentence-transformers (vectors + routing; offline)
+	$(OFFLINE) $(PY) -m eval.onnx_parity
 
 migrate: ## Apply Alembic migrations to DATABASE_URL (Postgres + pgvector)
 	$(BIN)/alembic upgrade head

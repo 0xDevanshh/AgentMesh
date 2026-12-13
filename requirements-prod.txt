@@ -1,0 +1,17 @@
+# Production runtime (Docker image / Render): no PyTorch, no sentence-transformers.
+# Run with EMBEDDER=onnx (the same all-MiniLM-L6-v2 through onnxruntime) or EMBEDDER=hashing.
+# Pinned to the versions the test suite runs against. Local development uses pyproject.toml
+# (`make install`), which adds sentence-transformers and the dev tools on top of these.
+fastapi==0.167.0
+uvicorn[standard]==0.56.0
+sqlalchemy==2.1.10
+psycopg[binary]==3.3.10
+pgvector==0.5.1
+alembic==1.20.1
+pydantic==2.14.4
+pydantic-settings==2.16.4
+httpx==0.29.0
+numpy==2.4.6
+pyyaml==6.0.4
+onnxruntime==1.32.0
+tokenizers==0.23.3
