@@ -77,10 +77,10 @@ def test_per_ip_cap_returns_429_with_a_message(client: TestClient, seeded: dict[
     assert post_as(client, "zomato", "Weekend combo deals", ip="198.51.100.9").status_code == 202
 
 
-def test_status_reports_offline_llm_and_caps(client: TestClient, seeded: dict[str, str]) -> None:
+def test_status_reports_llm_mode_and_caps(client: TestClient, seeded: dict[str, str]) -> None:
     s = client.get("/demo/status").json()
     assert s["app_env"] == "demo"
-    assert s["llm"]["mode"] == "offline" and s["llm"]["provider"] == "mock"
+    assert s["llm"]["mode"] == "mock" and s["llm"]["provider"] == "mock"  # not a fallback
     assert s["posting"] == {"per_hour": 20, "per_ip_per_hour": 3, "used_last_hour": 0}
     assert "swiggy" in s["seeded_handles"]
 
@@ -147,3 +147,11 @@ def test_default_admin_key_disables_admin_in_demo(client: TestClient) -> None:
         headers={"X-Admin-Key": "change-me"},
     )
     assert trace.status_code == 401
+
+
+@pytest.mark.parametrize(
+    "settings", [{"app_env": "dev", "demo_posts_per_ip_per_hour": 1}], indirect=True
+)
+def test_demo_caps_apply_only_in_demo_mode(client: TestClient, seeded: dict[str, str]) -> None:
+    for text in ("Flat 10% off on biryani this weekend", "Free delivery on your first orders"):
+        assert post_as(client, "swiggy", text).status_code == 202

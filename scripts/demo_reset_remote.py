@@ -39,7 +39,7 @@ def main() -> int:
         print(f"Reset failed: HTTP {r.status_code}: {detail}")
         return 1
     body = r.json()
-    tables = len(body["cleared_tables"])
+    tables = body["cleared_tables"]
     print(f"Done: {body['seeded']} demo agents re-seeded; cleared {tables} tables.")
     return 0
 

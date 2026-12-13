@@ -12,7 +12,7 @@ import type { DevAgent } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 export default function AgentsPage() {
-  const { data, error } = useSWR<DevAgent[]>("/dev/agents", fetcher, { refreshInterval: POLL_MS });
+  const { data, error } = useSWR<DevAgent[]>("/demo/agents", fetcher, { refreshInterval: POLL_MS });
   return (
     <div className="space-y-4">
       <h1 className="text-xl font-semibold">Agents</h1>

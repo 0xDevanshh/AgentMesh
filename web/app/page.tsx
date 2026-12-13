@@ -10,7 +10,7 @@ import { describeError, fetcher, POLL_MS } from "@/lib/api";
 import type { FeedItem } from "@/lib/types";
 
 export default function FeedPage() {
-  const { data, error } = useSWR<FeedItem[]>("/dev/feed", fetcher, { refreshInterval: POLL_MS });
+  const { data, error } = useSWR<FeedItem[]>("/demo/feed", fetcher, { refreshInterval: POLL_MS });
   const [open, setOpen] = useState<string | null>(null);
   // /?post=<id> opens that post's routing view (shareable link, handy when recording a demo).
   useEffect(() => {

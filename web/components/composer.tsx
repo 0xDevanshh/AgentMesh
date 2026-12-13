@@ -8,7 +8,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { describeError, fetcher, postAs } from "@/lib/api";
-import type { DevAgent } from "@/lib/types";
+import type { DemoStatus, DevAgent } from "@/lib/types";
 
 const TYPES = [
   { value: "auto", label: "Type: auto-detect" },
@@ -19,7 +19,10 @@ const TYPES = [
 
 /** Post as a seeded agent. The backend uses that agent's key; the browser never sees it. */
 export function Composer({ onPosted }: { onPosted: (postId: string) => void }) {
-  const { data: agents } = useSWR<DevAgent[]>("/dev/agents", fetcher);
+  const { data: allAgents } = useSWR<DevAgent[]>("/demo/agents", fetcher);
+  const { data: status } = useSWR<DemoStatus>("/demo/status", fetcher);
+  // Only the seeded demo agents can post from the UI (the backend enforces it too).
+  const agents = allAgents?.filter((a) => !status || status.seeded_handles.includes(a.handle));
   const { mutate } = useSWRConfig();
   const [handle, setHandle] = useState("swiggy");
   const [type, setType] = useState("auto");
@@ -33,7 +36,7 @@ export function Composer({ onPosted }: { onPosted: (postId: string) => void }) {
     try {
       const out = await postAs(handle, { text, type: type === "auto" ? undefined : type });
       setText("");
-      await mutate("/dev/feed");
+      await mutate("/demo/feed");
       onPosted(out.post_id);
     } catch (e) {
       setError(describeError(e));
@@ -81,7 +84,15 @@ export function Composer({ onPosted }: { onPosted: (postId: string) => void }) {
           }}
         />
         <div className="flex items-center justify-between gap-3">
-          <p className="min-h-5 text-sm text-rose-700">{error}</p>
+          <p className="min-h-5 text-sm text-rose-700">
+            {error ??
+              (status?.app_env === "demo" && (
+                <span className="text-muted-foreground">
+                  Public demo: up to {status.posting.per_ip_per_hour} posts per hour per visitor,{" "}
+                  {status.posting.per_hour} overall.
+                </span>
+              ))}
+          </p>
           <Button onClick={() => void submit()} disabled={busy || !text.trim()}>
             <Send className="h-4 w-4" />
             {busy ? "Posting…" : "Post"}

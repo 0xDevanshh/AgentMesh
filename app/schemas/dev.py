@@ -52,7 +52,7 @@ class DevPostCreate(PostCreate):
 
 
 class DemoLLMStatus(APIModel):
-    mode: str  # "llm" | "offline"
+    mode: str  # "llm" | "offline" (fell back to the mock) | "mock" (configured)
     provider: str
     reason: str | None = None
     until: datetime | None = None

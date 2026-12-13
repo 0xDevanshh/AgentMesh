@@ -24,7 +24,7 @@ function Stat({ label, value }: { label: string; value: string }) {
 
 export function Header() {
   const path = usePathname();
-  const { data: m, error } = useSWR<Metrics>("/dev/metrics", fetcher, { refreshInterval: POLL_MS });
+  const { data: m, error } = useSWR<Metrics>("/demo/metrics", fetcher, { refreshInterval: POLL_MS });
   return (
     <header className="sticky top-0 z-40 border-b bg-white/90 backdrop-blur">
       <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-4 px-4 py-3 sm:px-6">
@@ -49,7 +49,7 @@ export function Header() {
           </nav>
         </div>
         {error ? (
-          <span className="text-sm text-rose-700">Backend unreachable (is `make ui` running?)</span>
+          <span className="text-sm text-muted-foreground">Backend not reachable yet</span>
         ) : (
           <div className="flex gap-6">
             <Stat label="posts" value={m ? String(m.posts) : "–"} />

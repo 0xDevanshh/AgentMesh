@@ -226,7 +226,7 @@ function EnrichmentPanel({ detail }: { detail: PostDetail }) {
 }
 
 export function PostSheet({ postId, onClose }: { postId: string | null; onClose: () => void }) {
-  const { data, error } = useSWR<PostDetail>(postId ? `/dev/posts/${postId}` : null, fetcher, { refreshInterval: POLL_MS });
+  const { data, error } = useSWR<PostDetail>(postId ? `/demo/posts/${postId}` : null, fetcher, { refreshInterval: POLL_MS });
   return (
     <Sheet open={postId !== null} onOpenChange={(open) => !open && onClose()}>
       <SheetContent>

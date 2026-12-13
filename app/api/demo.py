@@ -68,7 +68,8 @@ def llm_status(c: Container) -> DemoLLMStatus:
     if isinstance(c.llm, OfflineFallbackLLM):
         s = c.llm.status()
         return DemoLLMStatus(mode=s.mode, provider=s.provider, reason=s.reason, until=s.until)
-    mode = "offline" if c.llm.provider == "mock" else "llm"
+    # LLM_PROVIDER=mock by choice is not "offline": the UI's quota banner is only for fallbacks.
+    mode = "mock" if c.llm.provider == "mock" else "llm"
     return DemoLLMStatus(mode=mode, provider=c.llm.provider)
 
 
@@ -140,7 +141,8 @@ def create_demo_post(
     if principal is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"@{body.handle} is not seeded yet")
     try:
-        c.demo_limiter.check_and_record(client_ip(request, c.settings.demo_client_ip_header))
+        if c.settings.app_env == "demo":  # local dev (make ui) is not capped
+            c.demo_limiter.check_and_record(client_ip(request, c.settings.demo_client_ip_header))
     except DemoLimitError as exc:
         raise HTTPException(
             status.HTTP_429_TOO_MANY_REQUESTS,

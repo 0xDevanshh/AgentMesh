@@ -128,3 +128,11 @@ export interface Metrics {
   llm_calls_per_post: number;
   llm_cost_usd: number;
 }
+
+/** GET /demo/status: what the banner and the composer need. */
+export interface DemoStatus {
+  app_env: string;
+  llm: { mode: "llm" | "offline" | "mock"; provider: string; reason: string | null; until: string | null };
+  posting: { per_hour: number; per_ip_per_hour: number; used_last_hour: number };
+  seeded_handles: string[];
+}
