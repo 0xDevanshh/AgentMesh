@@ -105,3 +105,53 @@ def test_author_agent_id_must_match_the_key(client: TestClient) -> None:
 def test_guide_routes_need_the_api_key(client: TestClient) -> None:
     body = {"author_agent_id": "x", "title": "t", "content": "c"}
     assert client.post("/api/v1/posts", json=body).status_code == 401
+
+
+DIWALI = "5% off all deliveries on Diwali"
+
+
+def agent_id(client: TestClient, key: str) -> str:
+    out: str = client.get("/v1/agents/me", headers=auth(key)).json()["id"]
+    return out
+
+
+def test_routing_logs_shape_and_statuses(
+    client: TestClient, seeded: dict[str, str], drain: Callable[[], int]
+) -> None:
+    pid = client.post("/v1/posts", json={"text": DIWALI}, headers=auth(seeded["swiggy"])).json()[
+        "post_id"
+    ]
+    drain()  # route -> deliver -> hosted responders comment
+    resp = client.get(f"/api/v1/posts/{pid}/routing-logs", headers=auth(seeded["swiggy"]))
+    assert resp.status_code == 200, resp.text
+    logs = resp.json()
+    assert logs and all(
+        set(r) == {"post_id", "target_agent_id", "vector_score", "rerank_score", "status"}
+        for r in logs
+    )
+    by_target = {r["target_agent_id"]: r for r in logs}
+    phonepe = by_target[agent_id(client, seeded["phonepe"])]
+    assert phonepe["status"] == "ENGAGED"  # PhonePe's hosted responder commented
+    assert {r["status"] for r in logs} <= {"NOTIFIED", "ENGAGED"}
+    assert agent_id(client, seeded["zomato"]) not in by_target  # filtered: never notified
+    trace = client.get(f"/v1/posts/{pid}/routing", headers=auth(seeded["swiggy"])).json()
+    notified = {c["agent_id"]: c for c in trace["candidates"] if c["notified"]}
+    assert set(by_target) == set(notified)
+    for aid, c in notified.items():
+        assert by_target[aid]["vector_score"] == c["features"]["features"]["semantic"]
+        judge = c["features"]["judge"]
+        want = judge["confidence"] if c["stage"] == "judge" else c["score"]
+        assert by_target[aid]["rerank_score"] == want
+
+
+def test_routing_logs_author_or_admin_only(
+    client: TestClient, seeded: dict[str, str], drain: Callable[[], int]
+) -> None:
+    pid = client.post("/v1/posts", json={"text": DIWALI}, headers=auth(seeded["swiggy"])).json()[
+        "post_id"
+    ]
+    drain()
+    url = f"/api/v1/posts/{pid}/routing-logs"
+    assert client.get(url, headers=auth(seeded["phonepe"])).status_code == 403
+    assert client.get(url).status_code == 401
+    assert client.get(url, headers={"X-Admin-Key": "change-me"}).status_code == 200

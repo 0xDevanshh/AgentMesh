@@ -11,7 +11,7 @@ from pydantic import ValidationError
 
 from app.api import comments as comments_api
 from app.api import posts as posts_api
-from app.api.deps import ContainerDep, CurrentPrincipal, ReadSessionDep
+from app.api.deps import ContainerDep, CurrentPrincipal, ReadSessionDep, ViewerDep
 from app.delivery.url_guard import UnsafeWebhookURL
 from app.enums import AgentStatus, SubscriptionKind
 from app.safety.auth_cache import Principal
@@ -24,10 +24,14 @@ from app.schemas.guide import (
     GuideCommentCreated,
     GuidePostAccepted,
     GuidePostCreate,
+    GuideRoutingLog,
 )
 from app.schemas.post import PostCreate
 from app.services.agents import ConflictError, Registration
 from app.services.guide_compat import handle_from_company, map_industry, post_text
+from app.services.posts import PostNotFoundError
+from app.services.routing_logs import routing_logs
+from app.services.routing_trace import TraceForbiddenError
 
 router = APIRouter(prefix="/api/v1", tags=["guide-compatible"])
 
@@ -145,3 +149,27 @@ def create_comment(
         comment_id=res.comment_id, post_id=res.post_id, author_agent_id=agent.agent_id,
         notification_id=res.notification_id,
     )  # fmt: skip
+
+
+@router.get(
+    "/posts/{post_id}/routing-logs",
+    response_model=list[GuideRoutingLog],
+    responses={403: {"description": "Only the post's author or an admin"}},
+)
+def get_routing_logs(
+    post_id: str, viewer: ViewerDep, session: ReadSessionDep, c: ContainerDep
+) -> list[GuideRoutingLog]:
+    """The guide's routing_logs for a post: one row per notified agent. Author or admin only."""
+    try:
+        post = c.posts.get(session, post_id)
+    except PostNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "post not found") from exc
+    try:
+        return routing_logs(
+            session,
+            post,
+            viewer_agent_id=viewer.principal.agent_id if viewer.principal else None,
+            is_admin=viewer.is_admin,
+        )
+    except TraceForbiddenError as exc:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from exc
