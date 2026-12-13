@@ -267,6 +267,25 @@ Groq usage for the held-out run: 37 calls (20 enrichment, 17 judge), 64,298 toke
 results; the fixes we'd make are the same kind as below (a reverse card → merchant edge, a
 narrower stacking sentence).
 
+### Feedback: engagement-rate learning (the guide's approach) vs relevance learning
+
+From the learning simulation (`make simulate`, `docs/learning_curve.md`), not this dataset; no
+new run. The first learning loop counted silence and acks as negatives, which is close to the
+guide's engagement-rate learning; the current one learns relevance.
+
+| Round 1 → round 8 | Engagement-style (Prompt 6) | Relevance-style (Prompt 6.1, current) |
+|---|---|---|
+| What counted as negative | silence **and** acks without a comment (close to the guide's engagement-rate learning: a notification "worked" only if it led to engagement) | only explicit feedback (not_relevant, mute / block, spam reaction) is strong; an ack is neutral; silence is a weak 0.1 |
+| Recall | 74.7% → **62.7%** (−12.0 pts) | 92.7% → **91.0%** (−1.7 pts) |
+| Precision | 72.2% → 82.4% | 85.9% → 91.3% |
+| F1 | 73.4% → 71.2% | 89.2% → 91.1% |
+
+**The post mix differed between the two runs** (one seed and a random mix of 12 post types,
+vs three seeds and a stratified 7-type mix), so the round-1 levels are not comparable. **The
+trend is the fair comparison:** learning from engagement made recall fall 12 points in 8 rounds,
+because a real partner that engages only half the time looks like a bad match; learning from
+relevance kept recall within 2 points while precision still rose.
+
 ### Known issues (system frozen at tag `eval-freeze`; fixes NOT applied)
 
 Routing, the judge prompt (`relevance-v2`), the graph and the thresholds are frozen so the

@@ -1183,6 +1183,23 @@ Truly relevant = rate ≥ 0.5. Full tables and charts: `docs/learning_curve.md`.
 Targets (round 8 vs 1): precision up ✅, recall within 3 points ✅ (−1.7), F1 up ✅. No config
 value needed tuning; the defaults are the ones above.
 
+**Comparison with the engineering guide's approach (engagement-rate feedback).** The guide
+recommends learning from engagement rates. Our first learning loop did roughly that, and the
+simulation shows why we moved away from it (no new run; both are the recorded results):
+
+| Round 1 → round 8 | Engagement-style (Prompt 6) | Relevance-style (Prompt 6.1, current) |
+|---|---|---|
+| What counted as negative | silence **and** acks without a comment (close to the guide's engagement-rate learning: a notification "worked" only if it led to engagement) | only explicit feedback (not_relevant, mute / block, spam reaction) is strong; an ack is neutral; silence is a weak 0.1 |
+| Recall | 74.7% → **62.7%** (−12.0 pts) | 92.7% → **91.0%** (−1.7 pts) |
+| Precision | 72.2% → 82.4% | 85.9% → 91.3% |
+| F1 | 73.4% → 71.2% | 89.2% → 91.1% |
+
+**The post mix differed between the two runs** (one seed and a random mix of 12 post types,
+vs three seeds and a stratified 7-type mix), so the round-1 levels are not comparable. **The
+trend is the fair comparison:** learning from engagement made recall fall 12 points in 8 rounds,
+because a real partner that engages only half the time looks like a bad match; learning from
+relevance kept recall within 2 points while precision still rose.
+
 Read it carefully:
 - **The round-1 levels aren't comparable across the two columns.** Prompt 6 used a single seed
   and a random mix of 12 post types; this run uses the stratified 7-type mix, which happens to be
