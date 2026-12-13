@@ -96,7 +96,7 @@ works, but deliberately short of the design (gap stated). **Designed only** = th
 | Ops | Routing demo (`make demo-routing`) | Built | `scripts/demo_routing.py`: posts the Swiggy Diwali offer to a running server, prints the routing table and cold vs warm timings; keys from `data/seed/dev_keys.json` |
 | Ops | Delivery demo (`make demo-delivery`) + `make demo-fresh` | Built | `scripts/demo_delivery.py` + `scripts/webhook_receiver.py` (stdlib receiver that verifies signatures); `make demo-fresh` = reset-db (asks, dev only) + migrate + seed, so demo runs don't accumulate fatigue |
 | Ops | End-to-end demo (`make demo`, `make demo-external`) | Built | `scripts/demo.py`: asks, resets + seeds the dev DB, starts the API, runs 5 scenarios as a coloured timeline; `--external phonepe` runs PhonePe as an external agent via the SDK |
-| Ops | Offline eval (`make eval`, `make eval-mock`) | Built | `eval/`: 61 labeled posts, 5 strategies, stage recall, failure analysis, warm vs cold; Groq at temperature 0 with a local response cache (`eval/cache/`, git-ignored) and judge verdicts cached per (prompt version, post, agent) (`eval/judge_cache.py`); `--plan` (exact uncached-call count) and `--cached-only` (results from the cache, unjudged posts marked pending); label sets v1 / v2; results in `eval/RESULTS.md` (§9). **Post-fix rerun partial:** strategy 5 on 13 of 61 posts, warm pending |
+| Ops | Offline eval (`make eval`, `make eval-mock`) | Built | `eval/`: 61 labeled posts, 5 strategies, stage recall, failure analysis, warm vs cold; Groq at temperature 0 with a local response cache (`eval/cache/`, git-ignored) and judge verdicts cached per (prompt version, post, agent) (`eval/judge_cache.py`); `--plan` (exact uncached-call count) and `--cached-only` (results from the cache, unjudged posts marked pending); label sets v1 / v2; results in `eval/RESULTS.md` (§9). |
 | Ops | Throughput benchmark (`make bench`) | Built | `eval/bench.py`: no LLM, 5,000 agents, 200-post burst, 1/2/4 SKIP LOCKED workers on the test DB |
 | Perf | Routing latency at 5,000 agents (Postgres on Neon) | Built (tested, `@slow`) | `tests/integration/test_routing_perf.py`: in-process work 70–85 ms (asserted < 300 ms); DB 330–410 ms for 5 statements (reported, not asserted). Setup bulk-loads 15,000 interest vectors with binary COPY in ~8.5 s |
 | Perf | Live latency (dev branch, mock LLM) | Measured | POST /v1/posts ~180–290 ms; post → routed ~1.4–2.1 s incl. client polling; post → webhook received 2.0 s (Neon RTT ~130 ms) |
@@ -1240,18 +1240,16 @@ migration 0008 are checked against each other by a unit test.
 
 Results: **[eval/RESULTS.md](../eval/RESULTS.md)** (`make eval`).
 
-**Rerun in progress (2026-12-13).** After the graph-path, relevance-only judge and enrichment
-correction fixes, strategies 1-4 are re-measured on all 61 posts (funnel without judge: F1 0.854 →
-0.882 on v1 labels, 0.904 on v2); strategy 5 is judged on 13 posts so far and the warm run is
-pending (Groq free-tier daily token cap). The figures below are the previous complete run, before
-those fixes; RESULTS.md has both and marks what is pending.
-
-Headline, previous complete run (61 posts, Groq, cold start): embedding only F1 0.62 (53% spam, threshold tuned on the
-set itself) · tags only 0.30 · tags + graph 0.78 · full funnel without judge 0.85 · **full funnel
-with the judge 0.89** (precision 91.6%, recall 86.5%, spam 8.4%, 1.9 LLM calls and ~$0.0007 per
-post). Warm start with simulated priors: 0.90. Every `must` agent survives candidate generation
-and the filters; recall is lost at the judge (a catalog-anchored rubric) and the occasion-only
-rule (including a graph-expansion bug, listed with fixes in RESULTS.md).
+Headline (61 posts, Groq `gpt-oss-20b`, temperature 0, judge `relevance-v2`, cold start; v1 labels
+with v2 in brackets): embedding only F1 0.62 (0.64) with 53% spam, threshold tuned on the set
+itself · tags only 0.33 · tags + graph 0.80 (0.82) · full funnel without judge 0.88 (0.90) ·
+**full funnel with the judge 0.952 (0.977)**: recall 97.9%, precision 92.7% (97.4%), 1.92 LLM
+calls and ~$0.0007 per post. Every `must` agent survives candidate generation and the filters;
+98.6% reach the notify-or-judge band. Warm start with simulated priors: 0.945 (0.968), more
+notifications and slightly lower precision. Before the fixes recorded in RESULTS.md (all graph
+paths, relevance-only judge, enrichment corrections, SBI Card interest) strategy 5 was 0.890 on
+v1, with recall 86.5%. The judge rubric's partner sentence was added after seeing the p01 result
+(RESULTS.md says so).
 
 - **Dataset** (`eval/dataset.jsonl`, 61 posts from the 15 seed agents, every non-author agent
   labeled): `must` (notify), `ok` (acceptable either way), `must_not` (notifying is spam), with a

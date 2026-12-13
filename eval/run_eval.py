@@ -166,9 +166,8 @@ def main() -> None:
     ev = Evaluator(world, graph, enricher, embedder, settings.sim_floor, settings.sim_ceil)
     cfg = EngineConfig.from_settings(settings)
     s4 = RoutingEngine(Judge(llm), ColdStartSignals(), no_judge(cfg))
-    judge = PairCachedJudge(
-        llm, cache, plan=args.plan
-    )  # verdicts cached per (prompt, model, post, agent)
+    # verdicts cached per (prompt, model, post, agent); call usage recorded in `caching.ledger`
+    judge = PairCachedJudge(llm, cache, plan=args.plan, ledger=caching)
     s5 = RoutingEngine(judge, ColdStartSignals(), cfg)
     warm_path = HERE / "warm_priors.json"
     warm = not args.no_warm and warm_path.exists()

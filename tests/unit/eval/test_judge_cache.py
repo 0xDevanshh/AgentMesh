@@ -59,3 +59,22 @@ def test_a_new_prompt_version_invalidates_the_cache(
     monkeypatch.setattr(prompts, "JUDGE_PROMPT_VERSION", prompts.JUDGE_PROMPT_VERSION + "-next")
     PairCachedJudge(llm, tmp_path).judge_batch(post(), [PHONEPE])
     assert judged_handles(llm) == [["phonepe"], ["phonepe"]]
+
+
+def test_call_usage_is_recorded_and_replayed_when_answering_from_the_cache(tmp_path: Path) -> None:
+    """Answering from the pair cache must not hide what the judge cost (the eval's ledger)."""
+    from eval.llm_cache import CachingLLM
+
+    caching = CachingLLM(MockLLM(), tmp_path / "responses")
+    caching.tag = "p1:judge"
+    PairCachedJudge(caching, tmp_path, ledger=caching).judge_batch(post(), [PHONEPE, HDFC])
+    first = [e for e in caching.ledger if e.task == JUDGE_TASK]
+    assert len(first) == 1 and first[0].tag == "p1:judge"
+
+    replay = CachingLLM(MockLLM(), tmp_path / "responses")
+    replay.tag = "p1:judge"
+    PairCachedJudge(replay, tmp_path, ledger=replay).judge_batch(post(), [PHONEPE, HDFC])
+    again = [e for e in replay.ledger if e.task == JUDGE_TASK]
+    assert len(again) == 1 and again[0].cached
+    assert (again[0].prompt_tokens, again[0].completion_tokens) == (
+        first[0].prompt_tokens, first[0].completion_tokens)  # fmt: skip

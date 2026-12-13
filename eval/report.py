@@ -269,7 +269,7 @@ def render(res: dict[str, Any], m: dict[str, Any], bench: dict[str, Any] | None,
         "",
         "## Throughput",
         "",
-        *_bench_lines(bench, posts),
+        *_bench_lines(bench, posts, res["ledger"]),
         "",
         "## LLM usage (Groq)",
         "",
@@ -308,8 +308,15 @@ def _enrichment_lines(posts: list[dict[str, Any]]) -> list[str]:
     return out
 
 
-def _bench_lines(bench: dict[str, Any] | None, posts: list[dict[str, Any]]) -> list[str]:
-    judge = [p["s5"]["judge_ms"] for p in judged(posts) if p["s5"]["judge_calls"]]
+def _bench_lines(bench: dict[str, Any] | None, posts: list[dict[str, Any]],
+                 ledger: list[dict[str, Any]]) -> list[str]:  # fmt: skip
+    # Measured when each judge response was first fetched (ledger), per post, cold run.
+    per_post: dict[str, float] = {}
+    for r in ledger:
+        post_id, _, phase = r["tag"].partition(":")
+        if r["task"] == "judge_relevance" and phase == "judge":
+            per_post[post_id] = per_post.get(post_id, 0.0) + r["latency_ms"]
+    judge = list(per_post.values())
     out = []
     if bench is None:
         out.append("_Run `make bench` to add the database-backed throughput numbers._")
