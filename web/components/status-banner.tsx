@@ -41,17 +41,16 @@ export function StatusBanner() {
     refreshInterval: 30000,
   });
 
-  if (!up && slow) {
-    return (
-      <div className="border-b bg-amber-50 text-amber-900">
-        <div className="mx-auto flex max-w-5xl items-center gap-2 px-4 py-2 text-sm sm:px-6">
-          <Loader2 className="h-4 w-4 animate-spin" />
-          Waking up the server… The free backend sleeps when idle and can take about a minute to
-          start.
-        </div>
-      </div>
-    );
-  }
+  // if (!up && slow) {
+  //   return (
+  //     <div className="border-b bg-amber-50 text-amber-900">
+  //       <div className="mx-auto flex max-w-5xl items-center gap-2 px-4 py-2 text-sm sm:px-6">
+  //         <Loader2 className="h-4 w-4 animate-spin" />
+         
+  //       </div>
+  //     </div>
+  //   );
+  // }
   if (status?.llm.mode === "offline") {
     return (
       <div className="border-b bg-slate-100 text-slate-700">
